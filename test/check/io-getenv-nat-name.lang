@@ -1,0 +1,2 @@
+-- getEnv takes the name as Text (S9, PLAN 10.4): a Nat name is refused.
+def wrong : IO (Option Text) := getEnv 7

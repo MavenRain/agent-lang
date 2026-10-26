@@ -1,0 +1,2 @@
+-- treeSize takes the root as Text (S9, PLAN 10.4): a Nat root is refused.
+def wrong : IO (Sum Text Json) := treeSize 7 (jobj jfNil)

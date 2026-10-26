@@ -1,0 +1,2 @@
+-- stat takes the path as Text (S9, PLAN 10.4): a Nat path is refused.
+def wrong : IO (Sum Text Json) := stat 7

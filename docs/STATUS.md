@@ -2215,3 +2215,93 @@ is empty, and the chat rc is 0.  The probe line:
 10 of 10 S8 mutants are killed (M1 to M10, chunk C).  The close changes
 the docs only:  docs/PLAN.md (the row S8 and the plan end) and
 docs/STATUS.md (this line and the open item).
+
+## S9:  fsq, the filesystem assistant (2026-10-25)
+
+### Chunk A1:  layer and check
+
+Chunk A1 adds the layer of the 11 S9 operations (PLAN 10.4, O-S9-1 to
+O-S9-7 (a)). domain/domain.lang adds the constructors 16 to 26 to IOF
+after `ollamaOp`:  `statOp`, `realPathOp`, `nowOp`, `readFileMaxOp`,
+`findMaxOp`, `searchMaxOp`, `treeSizeOp`, `moveExclOp`, `appendLogOp`,
+`confirmOp` and `getEnvOp` (28 fields, each `<op><Role>`). Thus each S7
+fold arm keeps its place. It adds the 11 defs in the form of `trash`
+after `ollama`, and the 11 arms in each leg of `ioBind` and in `ioLoop`.
+Each fold over IOF now takes 26 functions, then the target.
+examples/io.lang adds the 11 arms in `layers` and `result`, the helpers
+`showBool`, `showOption` and `showInt64`, and 11 trace defs (`statTrace`
+to `getEnvTrace`). A `layers` arm gives the name, the Text fields, the
+JSON text of a Json field and the decimal of an Int64 field. driver.c
+does not change (A2):  `io_names` gets each constructor by its name, as
+in S7 chunk A.
+
+Precondition:  HEAD 06854bf (the USER S8 close commit),
+`git status --short` = ` M docs/PLAN.md` (the S9 kickoff, 2026-10-23,
+and the rulings, 2026-10-24). The USER ruling:  O-S9-1 to O-S9-7 (a)
+(PLAN section 1, `### USER ruling (S9)`).
+
+| Suite | Count |
+|---|---|
+| examples | 36 checked, 0 failed |
+| parse refusals | 14 |
+| check refusals | 99 |
+| evals | 211 |
+| json | 36 |
+| json refusals | 4 |
+| gate | 0 failures |
+| regressions | 6 |
+| printer regressions | 2 |
+| path regressions | 301 checked, 0 failed |
+| terminal environment | 9 checked, 0 failed |
+| terminal | 31 checked, 0 failed |
+
+`make -B check-clang` gives rc 0. The dash sweep is empty.
+`git diff --check` is clean.
+
+The name probe tested the 11 def names, the constructors and the 3
+helpers against examples/, test/ and domain/ (`*.lang`, `*.js`):  no
+hit before the edit.
+
+Edit sites:
+
+- domain/domain.lang:  the IOF line, its comment, the IO monad comment,
+  the 11 defs (with a comment) after `ollama`, `ioBind` (2 legs) and
+  `ioLoop`.
+- examples/io.lang:  the trace comment, `layers`, `result`, the 3
+  helpers and the 11 trace defs. test/eval/expect.txt:  11 rows after
+  `io ollamaTrace`. test/json/io.json:  the new text of examples/io.lang.
+- test/check:  11 TYPE_MISMATCH files (io-stat-nat-path,
+  io-realpath-nat-path, io-now-text, io-readfilemax-text-bytes,
+  io-findmax-text-options, io-searchmax-nat-options,
+  io-treesize-nat-path, io-moveexcl-nat-path, io-appendlog-bind,
+  io-confirm-text and io-getenv-nat-name) and 11 rows in expect.txt.
+- test/path-regressions.c:  the 11 arms after `(fun p j k => 0)` in
+  each of the 6 guest folds over `out`, the 2 budgets and their
+  comments.
+- docs/PLAN.md:  the S9 kickoff (section 1, 6.2, the S9 row and section
+  10) and the rulings of 2026-10-24.
+
+Budget (one runner script under $TMPDIR;  a copy of the repo reads each
+budget from an environment variable, and one bisection gives both):
+
+| Row | S7 budget | S9 A1 minimum | Budget |
+|---|---|---|---|
+| `ioLoop of 1000 rounds` | 380 | 458 (457 gives status 1) | 468 |
+| `layer 3 operations at one segment` | 305 | 367 (366 gives status 1) | 377 |
+
+| Id | Deviation |
+|---|---|
+| D1 | No builder agent. On 2026-10-24 the wf-builder (Fable, req_011CgMU7UpK79vHt1mCSNtJF) and the opus fallback (req_011CgMUBkkcUHu7jfP6b94wM) died on `[reasoning_extraction]` before an edit. On 2026-10-25 a one-command probe of each died the same way (Fable req_011CgNgYwJbtR1JkB2Vqbcuw, opus req_011CgNgaTHCF1sLwFLvorLqr). The main loop built A1 by hand. |
+| D2 | The 11 evals are in examples/io.lang only. The kickoff names io.lang and fs.lang, but `trace` and `showJson` are in io.lang. |
+| D3 | The kickoff names no fixed responses. The `layers` and `result` arms give `{}` (stat, findMax, searchMax, treeSize), `"/d"` (realPath), `"text"` (readFileMax), unit (moveExcl, appendLog), 1700000000 (now), false (confirm) and none (getEnv). |
+| D4 | With the 11 new arms, both budget rows fail (status 1) at the S7 budgets. Each new budget is the new minimum + 10. The kickoff note gives 370 for `ioLoop of 1000 rounds`;  370 is the S7 minimum, and 380 is the S7 budget. |
+| D5 | The kickoff names no refusal texts. The 11 rows refuse a Nat path or name (6), a Text or Nat where Json or Int64 is necessary (3), and a wrong result type (now and confirm at IO Text) or a wrong bind type (appendLog). |
+
+| Id | Mutant | Killer |
+|---|---|---|
+| L1 | `ioBind` leg `inl`:  the statOp arm gives `k (inl "")` in place of `k r` | gate.sh `FAIL eval io statTrace` (KILLED;  then `FAIL json examples/io.lang`) |
+| L2 | `statPath : Nat` and `def stat : Nat -> ...` (the binders of `stat`, `ioBind` and `ioLoop` follow, thus the domain loads) | gate.sh `FAIL examples/io.lang: langc: TYPE_MISMATCH: layers: the binder type Text differs from the expected type Nat` (KILLED;  then `FAIL io-stat-nat-path.lang: want exit 1 and TYPE_MISMATCH, got exit 0` and the io evals) |
+
+L1 and L2 ran after `git add`, each with `make -B check`, and were
+restored from the original text (`git diff --quiet` gives 0).
+`make -B check` after the restore is GREEN. M1 to M11 run in A2.

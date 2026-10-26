@@ -1,0 +1,2 @@
+-- readFileMax takes the byte count as Int64 (S9, PLAN 10.4): a Text count is refused.
+def wrong : IO (Sum Text Text) := readFileMax "a.txt" "4"

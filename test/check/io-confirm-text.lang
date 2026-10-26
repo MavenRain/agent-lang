@@ -1,0 +1,2 @@
+-- confirm gives a Bool (S9, PLAN 10.4): IO Text is refused.
+def wrong : IO Text := confirm "go? [y/N] "

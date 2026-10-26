@@ -1,0 +1,2 @@
+-- now gives an Int64 (S9, PLAN 10.4): IO Text is refused.
+def wrong : IO Text := now

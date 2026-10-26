@@ -86,3 +86,14 @@ io-move-nat.lang TYPE_MISMATCH
 io-makedir-bind.lang TYPE_MISMATCH
 io-ollama-nat-path.lang TYPE_MISMATCH
 io-ollama-bind.lang TYPE_MISMATCH
+io-stat-nat-path.lang TYPE_MISMATCH
+io-realpath-nat-path.lang TYPE_MISMATCH
+io-now-text.lang TYPE_MISMATCH
+io-readfilemax-text-bytes.lang TYPE_MISMATCH
+io-findmax-text-options.lang TYPE_MISMATCH
+io-searchmax-nat-options.lang TYPE_MISMATCH
+io-treesize-nat-path.lang TYPE_MISMATCH
+io-moveexcl-nat-path.lang TYPE_MISMATCH
+io-appendlog-bind.lang TYPE_MISMATCH
+io-confirm-text.lang TYPE_MISMATCH
+io-getenv-nat-name.lang TYPE_MISMATCH

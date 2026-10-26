@@ -188,6 +188,38 @@ line for each file, then the tree.  Q12: the rows build the example
 files.  Q13: O22 (b), measure 1000 rounds.  Q14: the USER live chat
 probe.  Q15: S8 closes the plan.
 
+### USER ruling (S9)
+
+The USER asked for S9 in session claude10 (2026-10-18 to 2026-10-23).
+Section 10 gives the request.  The USER gave these rulings before the
+S9 kickoff:
+
+- The model has about 4B parameters and stays under the 4 GB rule (the
+  loaded weights and a capped context).
+- The harness is an agent-lang guest program.
+- S9 R1 = (a) (2026-10-23):  one operation `appendLog : Text -> IO (Sum
+  Text Unit)` can only append to `~/.local/state/fsq/actions.log`.  It
+  makes the directory when it is not there.  The section 6.2 file write
+  exclusion stays for each other write (the S9 amendment in 6.2).
+- S9 R2 = (a) (2026-10-23):  one operation `confirm : Text -> IO Bool`
+  writes the prompt to `/dev/tty` and reads the answer from `/dev/tty`.
+  Only `y` or `yes` gives true.  The end of the input, no terminal or
+  another answer gives false.  Piped standard input cannot answer it.
+
+The USER ruled O-S9-1 to O-S9-7 (section 10.9) on 2026-10-24 (S9
+chunk A1, session claude10).  The USER gave the letter (a) to each item.
+
+RULINGS: O-S9-1=a O-S9-2=a O-S9-3=a O-S9-4=a O-S9-5=a O-S9-6=a O-S9-7=a
+
+O-S9-1:  the operation `getEnv` (24), fsq reads `HOME`.  O-S9-2:  the
+host walk takes `skipPaths` and `skipNames`, fsq filters again.
+O-S9-3:  the walk option defaults and ceilings of 10.9 (a).  O-S9-4:
+`AGENT_LANG_OLLAMA_TIMEOUT_MS`, not set gives 300000, `0` gives no
+timeout.  O-S9-5:  `stat` gives `{"kind", "size", "mtime"}` from
+`lstat`.  O-S9-6:  `llama3.2:latest` is the default, `qwen3.5:4b` after
+one USER measure, each request sends `"think": false`.  O-S9-7:  the
+host operation `treeSize` (20).
+
 ## 2. The request on the kit basis
 
 | Concept | Request text | Encoding (proposal) | Slice |
@@ -319,6 +351,15 @@ Each failure is a value: `Sum Text R` gives `inl` with an error text.
 The request has no file write, no delete, no process spawn and no network
 other than Ollama. A `Log` goes out only through `write` (O11).
 
+S9 amendment (S9 R1 (a), USER 2026-10-23):  one file write is
+permitted.  The operation `appendLog : Text -> IO (Sum Text Unit)` adds
+its text to the end of `HOME/.local/state/fsq/actions.log`.  It makes
+each missing directory of `HOME/.local/state/fsq`.  It cannot write
+another file, and it cannot truncate, replace or remove the log.  Each
+other file write stays excluded.  `confirm` (S9 R2 (a)) writes its
+prompt to `/dev/tty`.  That is terminal output, not a file write.
+Section 10.4 gives the S9 operations.
+
 S6a note (the S6 rulings Q1 to Q16 (a)): the operations 2, 4, 6, 8 and
 10 are in. Each has one `IOF` constructor (`listDirOp`, `findOp`,
 `readFileOp`, `searchOp`, `diskUsageOp`) and one domain def, with the
@@ -400,6 +441,7 @@ document of the instances; it becomes `langc json` and stays as a test aid
 | S6b | The filesystem write operations 3, 5, 7 and 9 (`makeDir`, `move`, `copy`, `trash`), tested in `build/fs/`, with the chunks A, B and C of S6a.  DONE 2026-10-21: gate examples 33, check 86, evals 179, json 33, path regressions 262, terminal environment 4, terminal 21;  5 of 5 driver mutants killed (M9 to M13;  M8 killed in chunk A);  the live macOS trash:  the USER probe outside the sandbox passed on 2026-10-21 (`unit`, rc 0, the file in ~/.Trash);  `docs/STATUS.md`, section S6b.  S6 CLOSED 2026-10-21:  13 of 13 mutants killed (M1 to M13);  `docs/STATUS.md`, section S6 close. |
 | S7 | `ollama`, tested against a mock server in C that TinyCC builds, and a live probe when a local Ollama runs.  Chunk A: the layer and the check refusals.  Chunk B: the driver, the mock and the path regressions.  Chunk C: the example, the terminal rows, the mutants and the docs.  DONE 2026-10-22: rulings Q1 to Q18 = (a);  gate examples 34, check 88, evals 184, json 34, path regressions 300, terminal environment 6, terminal 25;  10 of 10 mutants killed (M1 to M10;  M4 against the live Ollama, USER ruling);  the live Ollama:  the USER probe outside the sandbox passed on 2026-10-22 (llama3.2:  generate, stream and chat each give an array, the last object `"done":true`, rc 0);  `docs/STATUS.md`, section S7.  S7 CLOSED 2026-10-22:  10 of 10 mutants killed (M1 to M10);  `docs/STATUS.md`, section S7, the close line. |
 | S8 | Examples (a chat loop that keeps a `Log` transcript, a file organizer), mutants, docs.  Chunk A: the organizer and the example rows.  Chunk B: the chat example and the chat rows.  Chunk C: the mutants and the docs.  DONE 2026-10-22: rulings Q1 to Q15 = (a);  gate examples 36, check 88, evals 200, json 36, path regressions 301, terminal environment 9, terminal 31;  10 of 10 mutants killed (M1 to M10);  the live chat:  the USER probe agent-lang-work/S8-chat-probe.sh outside the sandbox passed on 2026-10-22 (llama3.2:  2 replies, a transcript of 4 entries (user, assistant, user, assistant), rc 0);  `docs/STATUS.md`, section S8.  S8 CLOSED 2026-10-22:  `docs/STATUS.md`, section Plan close, the close line.  The plan CLOSED 2026-10-22 (Q15 (a)):  `docs/STATUS.md`, section Plan close. |
+| S9 | fsq, a local filesystem assistant as a guest program (section 10):  the operations 14 to 24 and the timeout variable, `examples/fsq.lang` and `make fsq`, a mock round trip and a USER live probe.  Chunk A1: the layer and the check.  Chunk A2: the driver part 1 and the tty and log seams.  Chunk A3: the walk operations, the chunk A mutants and the shapes.  Chunk B: fsq.lang and its evals.  Chunk C: the mock round trips, the live probe and the close.  KICKOFF 2026-10-23 on 06854bf:  rulings O-S9-1 to O-S9-7 = (a) (2026-10-24, section 1 and section 10.9). |
 
 Each slice ends with `make check` GREEN, guest test files for each new
 rule and refusal, and a mutant table (each mutant killed or recorded).
@@ -420,6 +462,9 @@ items at the close:
   agent-lang-work/S8-chat-probe.sh (outside the sandbox) passed with
   llama3.2:  2 replies, a transcript of 4 entries, rc 0 (STATUS,
   `## Plan close`, the close line).
+
+S9 opens the plan again (USER ask, 2026-10-23):  the S9 row and
+section 10.
 
 ## 9. Open items
 
@@ -495,3 +540,301 @@ an empty `makeDir` path, a failed copy leg of an `EXDEV` move, an
   20000000 steps` at each budget, and `io_run` at budget 290 gives the
   same text. Only the path regressions use a budget other than
   EVAL_FUEL_STEPS (STATUS, S5 chunk B).
+
+## 10. S9 fsq
+
+### 10.1 The request
+
+The USER asked in session claude10 (2026-10-18 to 2026-10-23).  The
+first line, verbatim:  "Can you help me setup a SLM specialized for
+working with filesystems so that I can query it locally to ask questions
+about and do things with my filesystem?"
+
+sole-comb and mechanism-lang were ruled out first.  They have no guest
+IO:  `run` is pending in sole-comb;  a mechanism-lang guest gives one i31
+Nat, emits no Wasm import, and has String at M1.  Then the USER said,
+verbatim:  "Instead, how about we have agent-lang handle it?"
+
+### 10.2 Rulings and defaults
+
+Section 1, `### USER ruling (S9)`, gives the USER rulings:  the model
+size, the guest program, S9 R1 (a) `appendLog` and S9 R2 (a) `confirm`.
+
+The USER heard these defaults and did not object:
+
+- The program is `examples/fsq.lang`.  The make target `fsq` builds
+  `build/fsq`.
+- The first model is `llama3.2:latest` (2.0 GB, pulled, the model of the
+  S8 live probe).  Gemma 4 E4B is out (5 to 6 GB).
+
+The Ollama state on 2026-10-23:  Homebrew had 0.40.9, but the old 0.20.5
+server ran, thus `ollama pull qwen3.5:4b` failed with 412.  `brew
+services restart ollama` fixed it (the launchd label is now
+`sh.brew.ollama`).  `qwen3.5:4b` is pulled:  4.5B parameters, nvfp4,
+4.0 GB on disk, the capabilities completion, vision, thinking and tools,
+thinking on by default, context length 262144.  Its loaded size is not
+measured.  The weights alone are at the 4 GB rule before the KV cache
+(O-S9-6).
+
+### 10.3 The program
+
+`fsq QUESTION` asks one question and stops.  The options are `--model
+NAME` (O-S9-6) and `--root DIR` (default HOME, O-S9-1).
+
+The loop has at most 8 steps.  Each step sends one POST to `/api/chat`
+with the model, the messages, the 9 tool definitions, `"stream": false`,
+`"think": false`, `"options": {"num_ctx": 8192}` and `"keep_alive":
+"5m"`.  When the reply has `tool_calls`, fsq runs each call, adds the
+assistant message and one `tool` message for each result, and sends the
+next step.  A reply with no `tool_calls` gives the answer on standard
+output.  At the cap, fsq writes `fsq: stopped after 8 steps` and the
+last text.
+
+A tool result keeps at most 50 entries or about 4 KB, with a note that
+gives the count of the dropped entries or bytes.  A cut moves back to a
+UTF-8 boundary (`textUtf8`), because the request body must be valid
+UTF-8 JSON.  A file that is not UTF-8 gives the note `binary file, N
+bytes`.
+
+The model tools (9):
+
+| Tool | Kind | Operations |
+|---|---|---|
+| `list_dir(path)` | read | `realPath`, `listDir`, `stat` of each kept entry |
+| `find(root, name_glob, min_size, modified_within, max_depth)` | read | `realPath`, `now`, `findMax` |
+| `read_file(path, max_bytes)` | read | `realPath`, `stat`, `readFileMax` |
+| `search_text(root, needle, max_hits)` | read | `realPath`, `searchMax` |
+| `disk_usage(root, max_depth)` | read | `realPath`, `treeSize` (O-S9-7) |
+| `make_dir(path)` | change | `realPath`, `confirm`, `makeDir`, `appendLog` |
+| `move(src, dst)` | change | `realPath`, `confirm`, `moveExcl`, `appendLog` |
+| `copy(src, dst)` | change | `realPath`, `confirm`, `copy`, `appendLog` |
+| `trash(path)` | change | `realPath`, `confirm`, `trash`, `appendLog` |
+
+v0 has no write_file tool and no shell tool.  `move` does not replace a
+destination and does not cross a volume.  `copy` does not replace a
+destination.  `trash` moves into the trash and never deletes.
+
+The policy (fsq does each check):
+
+- The allowed root is `--root` or HOME, after `realPath`.  Each path from
+  the model goes through `realPath` first.  fsq refuses a path that is
+  not the root or under it.
+- The denylist, for reads and changes:  the folders `HOME/.ssh`,
+  `HOME/.aws`, `HOME/.gnupg` and `HOME/Library/Keychains`, and the base
+  names `.env*`, `*.pem`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`,
+  `*.p12` and `*.pfx`.  fsq removes each denied path from the results
+  of `listDir`, `findMax`, `searchMax` and `treeSize`.  O-S9-2 also
+  gives the denylist to the host walk.
+- A change shows its operation with the resolved absolute paths in the
+  `confirm` prompt, for example `fsq: trash /Users/u/a.txt? [y/N] `.
+  The change runs only when `confirm` gives true.  A refused change
+  gives the model the text `the user declined`.
+- After each confirmed change, `appendLog` adds one JSON line `{"time",
+  "op", "paths", "result"}`, with the result `ok` or the error text.  A
+  log failure goes to standard output and to the model.
+
+### 10.4 The new operations
+
+The survey of 2026-10-22 (on 06854bf) found 9 gaps:  `stat`,
+`realPath`, a bounded read, caps on `search`, `now`, an exclusive move,
+the Ollama timeout, `appendLog` and `confirm`.  The kickoff adds three:
+`findMax` (`find` has no depth and no cap, and the `find` tool has a
+depth;  O-S9-2), `treeSize` (O-S9-7 (a)) and `getEnv` (O-S9-1 (a)).
+Each operation gets one `IOF` constructor after `ollamaOp`, thus each old
+fold arm keeps its place (S7 Q1).  Each has one domain def.  A failure
+is `inl` of `OP: PATH: TEXT` (S6 Q12).
+
+| # | Name and type | Run time (C, POSIX) | Open |
+|---|---|---|---|
+| 14 | `stat : Text -> IO (Sum Text Json)` | `lstat`.  `{"kind", "size", "mtime"}`:  the S6 Q16 kind, `st_size` in bytes, `st_mtime` in seconds after the epoch. | O-S9-5 |
+| 15 | `realPath : Text -> IO (Sum Text Text)` | `realpath(3)` of the longest leading part that exists, then the other components as given.  A `.`, `..` or empty component in that rest gives `inl`. | |
+| 16 | `now : IO Int64` | `clock_gettime(CLOCK_REALTIME)`, seconds after the epoch. | |
+| 17 | `readFileMax : Text -> Int64 -> IO (Sum Text Text)` | `open` with `O_NOFOLLOW`, then at most N bytes.  A negative N or an N above 16 MiB gives `inl`. | |
+| 18 | `findMax : Text -> Text -> Json -> IO (Sum Text Json)` | The `find` walk with the walk options.  `{"hits": [{"path", "kind", "size", "mtime"}], "files", "cut"}`. | O-S9-2, O-S9-3 |
+| 19 | `searchMax : Text -> Text -> Json -> IO (Sum Text Json)` | The `search` rules with the walk options.  A file above `maxFileBytes` is not read.  `{"hits": [{"path", "line", "text"}], "files", "skipped", "cut"}`.  A hit text stops at 240 bytes. | O-S9-2, O-S9-3 |
+| 20 | `treeSize : Text -> Json -> IO (Sum Text Json)` | The walk with the walk options.  The bytes of each directory to `maxDepth`:  `st_blocks` times 512 of each entry under it, on one device (as `du -x`).  `{"dirs": [{"path", "bytes", "files"}], "files", "cut"}`, the largest first. | O-S9-7 |
+| 21 | `moveExcl : Text -> Text -> IO (Sum Text Unit)` | macOS `renamex_np` with `RENAME_EXCL`;  Linux `renameat2` with `RENAME_NOREPLACE`.  `EXDEV` gives `inl` (no copy leg).  `move` stays as S6 Q3 and Q4. | |
+| 22 | `appendLog : Text -> IO (Sum Text Unit)` | S9 R1 (a).  `open` of `HOME/.local/state/fsq/actions.log` with `O_WRONLY`, `O_APPEND`, `O_CREAT`, `O_NOFOLLOW` and mode 0600, then one `write`.  It makes each missing directory with mode 0700.  No HOME gives `inl`. | |
+| 23 | `confirm : Text -> IO Bool` | S9 R2 (a).  `open` of `/dev/tty` with `O_RDWR` and `O_NOCTTY`, write the prompt, read one line of at most 256 bytes.  `y` or `yes` (with the newline removed) gives true.  Each other case gives false. | |
+| 24 | `getEnv : Text -> IO (Option Text)` | `getenv(3)`.  `none` when the name is not set. | O-S9-1 |
+
+The Ollama timeout is not an operation.  `rt_main.c` reads one
+environment variable into `IoEnv.ollama_timeout_ms` (O-S9-4).  This
+changes S7 Q9 (no timeout in the console program).
+
+The walk options (18 to 20) are one JSON object.  A missing key takes
+its default.  An unknown key, a value that is not an integer, a negative
+value or a value above its ceiling gives `inl`.
+
+| Key | Meaning | Default and ceiling |
+|---|---|---|
+| `maxDepth` | the deepest level under the root that the walk enters | O-S9-3 |
+| `maxHits` | the most hits in the result | O-S9-3 |
+| `maxFiles` | the most entries that the walk looks at | O-S9-3 |
+| `maxFileBytes` | the largest file that `searchMax` reads | O-S9-3 |
+| `minSize` | `findMax` only:  the smallest `size` of a hit | 0, none |
+| `minMtime` | `findMax` only:  the earliest `mtime` of a hit | 0, none |
+| `skipPaths` | absolute folders that the walk does not enter | O-S9-2 |
+| `skipNames` | base name globs that the walk does not list or enter | O-S9-2 |
+
+A walk does not follow a symbolic link (S6 Q11).  When a cap stops the
+walk, `cut` is true.  The paths are in byte order (S6 Q10).
+
+The test seams.  `IoEnv` gets `tty_fd` (-1:  open `/dev/tty`) and
+`log_path` (from HOME at start).  A path regression gives `tty_fd` one
+end of a socket pair that holds the answer, then reads the prompt from
+the other end.  A path regression gives `log_path` a path under
+`build/fs/pr/`.  No path regression runs `confirm` with `tty_fd` -1.
+The S6b EXDEV seam also drives `moveExcl`.  `test/terminal.c` calls
+`setsid` in each child.  Thus a child has no controlling terminal,
+`confirm` gives false, and a `make check` in an interactive terminal
+does not wait for an answer.
+
+### 10.5 Chunks
+
+Each chunk is one USER commit.  Chunk A is three sessions, as in S6a
+and S6b.  The counts below are for each O-S9 item at (a).
+
+- A1, the layer and the check:  the 11 `IOF` constructors, the domain
+  defs, the `ioBind` arms, the check refusal rows, and closed evals in
+  `examples/io.lang` and `examples/fs.lang`.  No driver change.
+- A2, the driver part 1:  `stat`, `realPath`, `now`, `readFileMax`,
+  `moveExcl`, `appendLog`, `confirm`, `getEnv` and the timeout variable,
+  the `tty_fd` and `log_path` seams, `setsid` in `test/terminal.c`, the
+  path regressions, the terminal rows, and the mutants M1 to M11.
+- A3, the driver part 2:  the walk options, `findMax`, `searchMax`,
+  `treeSize`, the path regressions, the terminal rows, the mutants M12
+  and M13, `formers/tcc-json.md` `## S9 shapes`, and STATUS `## S9`
+  chunk A.
+- B, the program:  `examples/fsq.lang` (the tool definitions, the loop,
+  the policy, the cut, `confirm`, `appendLog`), the make target `fsq`,
+  evals of the closed parts (the request, the `tool_calls` parse, the
+  root check, the denylist, the cut), and the mutants M14, M15 and M18.
+  A tool argument can be a JSON number or a string of digits
+  (`jsonParse`).
+- C, the round trips and the close:  a mock script in
+  `test/mock-ollama.c` (one `tool_calls` reply, then a text reply), the
+  terminal rows fsq-read, fsq-trash-declined and fsq-cap, one path
+  regression with a `tty_fd` that answers `y` (the file goes to the
+  trash root and the log has one line), the mutants M16 and M17, the
+  docs (README, the S9 row, STATUS), and the USER live probe
+  `agent-lang-work/S9-fsq-probe.sh` with llama3.2.  The probe runs
+  outside the sandbox, because a connection to the local Ollama needs a
+  sandbox bypass.  Then the close.  Each fsq request to the mock stays
+  under its limit of 65535 bytes (STATUS, S8 chunk B, D2), or chunk C
+  makes the limit larger (test code only).
+
+### 10.6 Gate targets
+
+The S8 close counts:  examples 36, check 88, evals 200, json 36, json
+refusals 4, regressions 6, printer regressions 2, path regressions 301,
+terminal environment 9, terminal 31.  These are the least S9 counts at
+each O-S9 item (a).  The build records the exact counts.
+
+| Gate | Target | From |
+|---|---|---|
+| examples | 37 | `fsq.lang` |
+| check | 99 | one refusal row for each new operation (11) |
+| evals | 221 | 11 for the new operations, 10 for `fsq.lang` |
+| json | 37 | `fsq.lang` |
+| path regressions | 340 | 3 for each new operation (33), 5 for the walk options, 1 fsq row |
+| terminal environment | 11 | the log HOME, the timeout variable |
+| terminal | 47 | 1 for each new operation (11), confirm-pipe, timeout-bad, 3 fsq rows |
+| mutants | 18 of 18 killed | section 10.7 |
+
+Each chunk also ends with `make -B check` GREEN, `check-clang` rc 0,
+`git diff --check` clean, no em-dash, and each run under 4 GB.
+
+### 10.7 Mutants
+
+| M | Chunk | Change | Killed by |
+|---|---|---|---|
+| M1 | A2 | `confirm` takes each answer that starts with `y` | path regression `confirm yep` (false) |
+| M2 | A2 | `confirm` gives true when `/dev/tty` does not open | terminal row confirm-no-tty |
+| M3 | A2 | `confirm` reads standard input | terminal row confirm-pipe (`y` piped, false) |
+| M4 | A2 | `appendLog` opens with `O_TRUNC`, not `O_APPEND` | path regression with two appends (two lines) |
+| M5 | A2 | `appendLog` has no `O_NOFOLLOW` | path regression with a link as the log (`inl`) |
+| M6 | A2 | `moveExcl` is a plain `rename` | path regression onto a file that is there (`inl`, both files kept) |
+| M7 | A2 | `moveExcl` copies at `EXDEV` | path regression with the EXDEV seam (`inl`, the source kept) |
+| M8 | A2 | `readFileMax` ignores N | path regression, N 4 of a 10 byte file |
+| M9 | A2 | `realPath` is lexical only | path regression with a link out of the root |
+| M10 | A2 | `stat` uses `stat`, not `lstat` | path regression on a link (kind `link`) |
+| M11 | A2 | the timeout variable is not read | terminal row with a mock that stalls and the variable at 200 |
+| M12 | A3 | the hit cap lets one more hit in | path regression, `maxHits` 2 of 3 (2 hits, `cut` true) |
+| M13 | A3 | the walk ignores `skipPaths` | path regression with a hit in a skipped folder |
+| M14 | B | the root check before `realPath` (lexical) | fsq eval with a link out of the root (refused) |
+| M15 | B | no denylist on the `findMax` result | fsq eval with `HOME/.ssh/id_rsa` in the hits (dropped) |
+| M16 | C | a change runs with no `confirm` | terminal row fsq-trash-declined (the file stays) |
+| M17 | C | the step cap is 9 | terminal row fsq-cap (the mock counts 8 requests) |
+| M18 | B | no cut | fsq eval with 60 entries (50 kept, the note) |
+
+M11 needs a stall mode in `test/mock-ollama.c` when it has none (test
+code only).
+
+### 10.8 Builder calls
+
+These are the builder's calls.  The USER did not rule them.
+
+- New operations, not changes to old ones.  `readFile`, `find`, `search`
+  and `move` stay as S6 rules them, thus the S6 rows and the old
+  examples stay.
+- `realPath` resolves the longest leading part that exists, because a
+  destination is not there yet.
+- `realPath` and then the operation is not atomic:  a link that changes
+  between the two can take a path out of the root.  v0 accepts this (a
+  local tool for one user).  `readFileMax` opens with `O_NOFOLLOW`.
+- `confirm` compares exact bytes:  `Y` and `YES` give false (S9 R2 names
+  only `y` and `yes`).
+- The denylist adds `id_dsa`, `id_ecdsa`, `*.p12` and `*.pfx` to the
+  requirement list.  It does not hold `*.key`, because macOS Keynote
+  files use that name.
+- `appendLog` writes the text as given;  fsq adds the newline.  fsq logs
+  each confirmed change with its result, also a failure.
+- `treeSize` counts a hard link at each name (`du` counts it once).
+- `listDir` has no cap;  fsq cuts its result to 50 entries.
+- No install target:  the USER copies `build/fsq`.
+
+### 10.9 Open items
+
+Each item gives the proposal first.
+
+- O-S9-1 The HOME source:  (a) a new operation `getEnv : Text -> IO
+  (Option Text)` (24);  fsq reads `HOME` only, and `--root` is optional;
+  (b) the arguments only:  `fsq --home DIR --root DIR QUESTION`, both
+  required, no new operation;  (c) a narrow operation `home : IO (Option
+  Text)`.
+- O-S9-2 Denied folders in a walk:  (a) the host walk takes `skipPaths`
+  and `skipNames` (the walk options), and fsq gives them the denylist;
+  fsq also filters the results again;  (b) fsq filters the results
+  only;  the host walks into the denied folders and reads their files
+  (the model does not see them, but the walk time and the arena grow).
+- O-S9-3 The cap values (the walk options):  (a) `maxDepth` default 8,
+  ceiling 64;  `maxHits` default 50, ceiling 1000;  `maxFiles` default
+  20000, ceiling 200000;  `maxFileBytes` default 1 MiB, ceiling 16 MiB;
+  a hit text stops at 240 bytes;  fsq clamps `max_hits` and `max_depth`
+  from the model to the defaults;  (b) fixed values in C and no options.
+- O-S9-4 The timeout:  (a) the variable `AGENT_LANG_OLLAMA_TIMEOUT_MS`;
+  not set gives 300000 (5 minutes) for each console program;  `0` gives
+  no timeout;  a value that is not a decimal from 0 to 86400000 stops
+  the program before `main` (exit 1, `IO_ENV: NAME: TEXT`);  (b) the same
+  name, but not set gives no timeout (S7 Q9 stays).
+- O-S9-5 `stat`:  (a) `{"kind", "size", "mtime"}` from `lstat`;  (b) (a)
+  with `mode` and `nlink`;  (c) all `lstat` fields.
+- O-S9-6 The model:  (a) `llama3.2:latest` stays the default.
+  `qwen3.5:4b` runs only after one measure:  the USER loads it with
+  `num_ctx` 8192, reads its size from `ollama ps`, then rules on the 4 GB
+  rule.  Each request sends `"think": false`, because qwen3.5 thinks by
+  default.  The live probe checks that llama3.2 accepts `"think": false`
+  (hypothesis:  Ollama refuses only `true` for a model with no thinking);
+  (b) `qwen3.5:4b` is the default now, with no measure.
+- O-S9-7 Disk usage of each folder (the `disk_usage` tool):  (a) the
+  host operation `treeSize` (20);  (b) fsq walks with `listDir` and
+  `stat`:  one operation for each entry, the arena is never reclaimed
+  (O22 (b)), and HOME can hold 10^5 to 10^6 entries;  (c) v0 gives the
+  `diskUsage` totals only.
+
+The USER rules with one line:  `RULINGS: O-S9-1=a O-S9-2=a O-S9-3=a
+O-S9-4=a O-S9-5=a O-S9-6=a O-S9-7=a` (or other letters).
+
+RULED 2026-10-24 (S9 chunk A1):  each item is (a) (section 1, `### USER
+ruling (S9)`).  Sections 10.3 to 10.7 stay as written.

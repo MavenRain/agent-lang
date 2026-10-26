@@ -1,0 +1,2 @@
+-- findMax takes the walk options as Json (S9, PLAN 10.4): a Text is refused.
+def wrong : IO (Sum Text Json) := findMax "d" "*.lang" "maxDepth"

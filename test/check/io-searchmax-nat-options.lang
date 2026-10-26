@@ -1,0 +1,2 @@
+-- searchMax takes the walk options as Json (S9, PLAN 10.4): a Nat is refused.
+def wrong : IO (Sum Text Json) := searchMax "d" "needle" 7

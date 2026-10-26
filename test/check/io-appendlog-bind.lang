@@ -1,0 +1,2 @@
+-- appendLog gives Sum Text Unit (S9, PLAN 10.4): a bind at Sum Text Text is refused.
+def wrong : IO Unit := bind (appendLog "line") (fun (r : Sum Text Text) => write "x")
