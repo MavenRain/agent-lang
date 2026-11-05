@@ -1,0 +1,7 @@
+-- Writes the ollama response of /mock/slow (S9 O-S9-4 (a)):  the mock waits
+-- 1 s, and the runner gives AGENT_LANG_OLLAMA_TIMEOUT_MS=200 (fixture_env),
+-- thus the read stops after 200 ms (M11). The mock port changes at each
+-- run, thus the program writes PORT in place of the 5 digits of the port
+-- (bytes 25 to 29).
+def shown : Sum Text Json -> Text := fun (r : Sum Text Json) => either (fun (e : Text) => textAppend (textSlice e 0 25) (textAppend "PORT" (textSlice e 30 4096))) (fun (j : Json) => jsonRender j) r
+def main : IO Unit := bind (ollama "/mock/slow" (jobj (jfCons "model" (jstr "m") (jfCons "prompt" (jstr "hi") jfNil)))) (fun (r : Sum Text Json) => write (textAppend (shown r) "\n"))

@@ -8,17 +8,26 @@
    fixture: langc builds into build/term/none/NAME, a directory that does
    not exist, and must exit 1 with "langc: CODE: " at the start of the
    standard error. An fs row (S6a, S6b) first gets its own tree under
-   build/fs/term/NAME from the table fs_items. The row trash-home runs with
-   a copy of the environment that has HOME under build/fs/term/trash-home
-   (fixture_env), never the real HOME. An ollama row (S7) runs with a copy
-   of the environment that has OLLAMA_HOST=127.0.0.1:PORT, PORT the port of
-   the mock of test/mock-ollama.c (ollama-refused and ollama-chat-down:
-   port 1, no listener).
+   build/fs/term/NAME from the table fs_items. The rows trash-home and
+   append-log (S9) run with a copy of the environment that has HOME under
+   build/fs/term/NAME (fixture_env), never the real HOME. An ollama row
+   (S7) runs with a copy of the environment that has
+   OLLAMA_HOST=127.0.0.1:PORT, PORT the port of the mock of
+   test/mock-ollama.c (ollama-refused and ollama-chat-down:  port 1, no
+   listener). The row ollama-timeout also gets
+   AGENT_LANG_OLLAMA_TIMEOUT_MS=200, and the row timeout-bad gets
+   AGENT_LANG_OLLAMA_TIMEOUT_MS=2s (S9).
    The runner forks the mock child before the rows and ends it after them.
    An example row (S8 Q12 (a)) has no NAME.lang:  the table example_rows
    gives its example, and langc builds examples/EXAMPLE.lang.
    The runner writes only under build/term/ and build/fs/term/. */
 #define _POSIX_C_SOURCE 200809L
+/* POSIX_SPAWN_SETSID is not POSIX (S9 PLAN 10.4). */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#else
+#define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -49,18 +58,24 @@ static char names[MAX_FIXTURES][NAME_BYTES];
 static unsigned mock_port = 0;
 
 /* Runs ARGV with the standard streams IN, OUT and ERR and the environment
-   ENVP. Returns the exit code, or -1. */
+   ENVP. Returns the exit code, or -1. The child is the leader of a new
+   session (S9 PLAN 10.4): it has no controlling terminal, thus confirm
+   gives false and an interactive make check does not wait. */
 static int run(char *const *argv, const char *in, const char *out, const char *err, char *const *envp) {
   posix_spawn_file_actions_t actions;
+  posix_spawnattr_t attr;
   pid_t pid;
   int status = 0;
   int spawned;
+  posix_spawnattr_init(&attr);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_addopen(&actions, 0, in, O_RDONLY, 0);
   posix_spawn_file_actions_addopen(&actions, 1, out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   posix_spawn_file_actions_addopen(&actions, 2, err, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  spawned = posix_spawn(&pid, argv[0], &actions, NULL, argv, envp) == 0;
+  spawned = posix_spawn(&pid, argv[0], &actions, &attr, argv, envp) == 0;
   posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attr);
   if (!spawned || waitpid(pid, &status, 0) != pid) return -1;
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -113,8 +128,9 @@ typedef struct {
   size_t len;
 } FsItem;
 
-static const char *const fs_rows[] = {"copy-tree", "disk-usage", "find-glob", "list-dir", "make-dir", "move-refuse",
-  "organize-apply", "organize-collide", "organize-empty-arg", "organize-plan", "read-file", "search-text", "trash-home"};
+static const char *const fs_rows[] = {"append-log", "copy-tree", "disk-usage", "find-glob", "list-dir", "make-dir",
+  "move-excl", "move-refuse", "organize-apply", "organize-collide", "organize-empty-arg", "organize-plan", "read-file",
+  "read-file-max", "real-path", "search-text", "stat-file", "trash-home"};
 
 static const FsItem fs_items[] = {
   {"list-dir", FS_FILE, "b.txt", "b\n", 2},
@@ -140,6 +156,11 @@ static const FsItem fs_items[] = {
   {"copy-tree", FS_LINK, "d/l", "f.txt", 0},
   {"trash-home", FS_FILE, "a.txt", "a\n", 2},
   {"trash-home", FS_DIR, "home", NULL, 0},
+  {"append-log", FS_DIR, "home", NULL, 0},
+  {"move-excl", FS_FILE, "a.txt", "a\n", 2},
+  {"read-file-max", FS_FILE, "f.txt", "0123456789", 10},
+  {"real-path", FS_DIR, "d", NULL, 0},
+  {"stat-file", FS_FILE, "a.txt", "a\n", 2},
   {"organize-plan", FS_FILE, "a.txt", "a\n", 2},
   {"organize-plan", FS_FILE, "b.TXT", "b\n", 2},
   {"organize-plan", FS_FILE, "c.md", "c\n", 2},
@@ -272,36 +293,43 @@ static int fixtures(void) {
 }
 
 /* A run fixture with the exit code CODE. Returns 1 if it passes. */
-/* The environment of the run fixture NAME:  environ, but trash-home and
-   the ollama rows get a copy without XDG_DATA_HOME and OLLAMA_HOST (the
-   keys that can move a root). trash-home gets
-   HOME=CWD/build/fs/term/trash-home/home, an ollama row gets
+/* The environment of the run fixture NAME:  environ, but trash-home,
+   append-log, timeout-bad and the ollama rows get a copy without
+   XDG_DATA_HOME, OLLAMA_HOST and AGENT_LANG_OLLAMA_TIMEOUT_MS (the keys
+   that can move a root or change a row). trash-home and append-log get
+   HOME=CWD/build/fs/term/NAME/home, timeout-bad gets
+   AGENT_LANG_OLLAMA_TIMEOUT_MS=2s, an ollama row gets
    OLLAMA_HOST=127.0.0.1:PORT (port 1 for ollama-refused and
    ollama-chat-down;  kickoff section 5: no test uses the real
-   HOME or a real Ollama, and the runner does not call setenv). Returns
+   HOME or a real Ollama, and the runner does not call setenv), and
+   ollama-timeout also gets AGENT_LANG_OLLAMA_TIMEOUT_MS=200 (S9). Returns
    NULL when the copy cannot be made. */
 static char *const *fixture_env(const char *name) {
   static char extra[PATH_BYTES];
-  static char *env[MAX_ENV + 2];
+  static char slow[] = "AGENT_LANG_OLLAMA_TIMEOUT_MS=200";
+  static char *env[MAX_ENV + 3];
   char cwd[PATH_BYTES];
   size_t n = 0;
   size_t i;
   size_t key;
-  int trash = strcmp(name, "trash-home") == 0;
+  int home = strcmp(name, "trash-home") == 0 || strcmp(name, "append-log") == 0;
+  int bad = strcmp(name, "timeout-bad") == 0;
   int refused = strcmp(name, "ollama-refused") == 0 || strcmp(name, "ollama-chat-down") == 0;
   int len;
-  if (!trash && strncmp(name, "ollama-", 7) != 0) return environ;
-  if (trash && getcwd(cwd, sizeof cwd) == NULL) return NULL;
-  len = trash ? snprintf(extra, sizeof extra, "HOME=%s/build/fs/term/trash-home/home", cwd)
+  if (!home && !bad && strncmp(name, "ollama-", 7) != 0) return environ;
+  if (home && getcwd(cwd, sizeof cwd) == NULL) return NULL;
+  len = home  ? snprintf(extra, sizeof extra, "HOME=%s/build/fs/term/%s/home", cwd, name)
+        : bad ? snprintf(extra, sizeof extra, "AGENT_LANG_OLLAMA_TIMEOUT_MS=2s")
               : snprintf(extra, sizeof extra, "OLLAMA_HOST=127.0.0.1:%u", refused ? 1u : mock_port);
   if (len < 0 || (size_t)len >= sizeof extra) return NULL;
   key = (size_t)(strchr(extra, '=') - extra) + 1u;
   for (i = 0; environ[i] != NULL && n < MAX_ENV; i++)
     if (strncmp(environ[i], extra, key) != 0 && strncmp(environ[i], "XDG_DATA_HOME=", 14) != 0
-        && strncmp(environ[i], "OLLAMA_HOST=", 12) != 0)
+        && strncmp(environ[i], "OLLAMA_HOST=", 12) != 0 && strncmp(environ[i], "AGENT_LANG_OLLAMA_TIMEOUT_MS=", 29) != 0)
       env[n++] = environ[i];
   if (environ[i] != NULL) return NULL;
   env[n++] = extra;
+  if (strcmp(name, "ollama-timeout") == 0) env[n++] = slow;
   env[n] = NULL;
   return env;
 }

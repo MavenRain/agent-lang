@@ -2305,3 +2305,148 @@ budget from an environment variable, and one bisection gives both):
 L1 and L2 ran after `git add`, each with `make -B check`, and were
 restored from the original text (`git diff --quiet` gives 0).
 `make -B check` after the restore is GREEN. M1 to M11 run in A2.
+
+### Chunk A2:  driver part 1
+
+Chunk A2 adds the driver part of 8 of the 11 S9 operations (PLAN 10.4
+and 10.5):  `stat` (14), `realPath` (15), `now` (16), `readFileMax`
+(17), `moveExcl` (21), `appendLog` (22), `confirm` (23) and `getEnv`
+(24). Each operation is a Layer value with its `io_step` case. A
+failure is `inl` of `OP: PATH: TEXT` (S6 Q12). rt_main.c reads
+AGENT_LANG_OLLAMA_TIMEOUT_MS into `IoEnv.ollama_timeout_ms` (O-S9-4
+(a)):  not set or empty gives 300000, `0` gives no timeout, and a value
+that is not a decimal from 0 to 86400000 stops the program before
+`front_load` (exit 1, `IO_ENV: NAME: TEXT`). This changes S7 Q9.
+`findMax`, `searchMax` and `treeSize` come in A3.
+
+Precondition:  HEAD 96e5473 (D2), tree 707caeee, `git status --short`
+empty, the A1 gate GREEN.
+
+| Suite | Count |
+|---|---|
+| examples | 36 checked, 0 failed |
+| parse refusals | 14 |
+| check refusals | 99 |
+| evals | 211 |
+| json | 36 |
+| json refusals | 4 |
+| gate | 0 failures |
+| regressions | 6 |
+| printer regressions | 2 |
+| path regressions | 325 checked, 0 failed |
+| terminal environment | 11 checked, 0 failed |
+| terminal | 42 checked, 0 failed |
+
+`make -B check-clang` gives rc 0. The dash sweep is empty.
+`git diff --cached --check` is clean.
+
+Edit sites:
+
+- src/runtime/driver.c:  `_DARWIN_C_SOURCE` (macOS) or `_GNU_SOURCE`
+  (other) after `_POSIX_C_SOURCE`. 8 IoNames fields and 8 `find_ctor`
+  calls, 8 Layer values and `layer_of` arms, the keys `size` and
+  `mtime`, and 8 `io_step` cases. One block before
+  `/* The trash name of the base name BASE`:  `json_int`, `stat_path`,
+  `fs_plain_rest`, `real_path`, `now_seconds`, `read_file_max`
+  (READ_MAX_BYTES, 16 MiB), `rename_excl` (`#ifdef __APPLE__`
+  `renamex_np` with `RENAME_EXCL`, else `renameat2` with
+  `RENAME_NOREPLACE`), `move_excl` (the S6b `force_exdev` seam, no copy
+  leg), `append_log`, `confirm_tty` (CONFIRM_LINE, 256 bytes) and
+  `get_env`.
+- src/runtime/driver.h:  `IoEnv` gets `int tty_fd;` (-1:  open
+  `/dev/tty` with `O_RDWR | O_NOCTTY`) and `const char *log_path;` at
+  the end, and its comment.
+- src/runtime/rt_main.c:  `action_log()`
+  (`HOME/.local/state/fsq/actions.log`), `ollama_timeout()`
+  (OLLAMA_TIMEOUT_DEFAULT_MS 300000, OLLAMA_TIMEOUT_MAX_MS 86400000) and
+  the `IoEnv` initializer `..., 0, -1, NULL}`.
+- test/path-regressions.c:  `#include <sys/socket.h>` and `<time.h>`,
+  `pr_tty_fd` and `pr_log_path` in the `IoEnv` initializer (a row sets
+  them and sets them back), and one block `fs_s9_rows` before
+  `big_fold_fuel`, called after `fs_write_rows()` in `main`. The
+  helpers `fs_stat_case`, `fs_real_case`, `fs_now_case`,
+  `fs_confirm_case` (a socket pair holds the answer, then
+  `shutdown(SHUT_WR)`;  the prompt `ok? ` must come back) and
+  `fs_env_case`. The 24 rows (3 for each operation, the trees under
+  build/fs/pr/s9*):  `stat file`, `stat link M10`, `stat missing path`,
+  `realPath missing tail`, `realPath link out of the root M9`,
+  `realPath dot dot in the rest`, `now one`, `now two in order`,
+  `now three in order`, `readFileMax 4 of 10 bytes M8`,
+  `readFileMax count above 16 MiB`, `readFileMax link refused`,
+  `moveExcl file`, `moveExcl destination there M6`,
+  `moveExcl EXDEV no copy M7`, `appendLog two appends M4`,
+  `appendLog link refused M5`, `appendLog no HOME`, `confirm yes`,
+  `confirm yep M1`, `confirm y at the end of input`, `getEnv set`,
+  `getEnv not set` and `getEnv NUL byte`.
+- test/terminal.c:  `run()` spawns each child with
+  `POSIX_SPAWN_SETSID` (thus `confirm` gives false and an interactive
+  `make check` does not wait;  the mock child is not changed). The 11
+  rows 32 to 42:  stat-file, real-path, now-clock, read-file-max,
+  move-excl, append-log, confirm-no-tty (M2), confirm-pipe (`y` on
+  standard input, false, M3), get-env, timeout-bad (exit 1, `IO_ENV`)
+  and ollama-timeout (`/mock/slow` with the variable at 200, M11).
+  `fs_rows` gets append-log, move-excl, read-file-max, real-path and
+  stat-file, and `fs_items` gets their trees. `fixture_env`:
+  append-log gets HOME under build/fs/term/append-log/home (one `%s`
+  form with trash-home), timeout-bad gets
+  AGENT_LANG_OLLAMA_TIMEOUT_MS=2s, ollama-timeout gets the mock
+  OLLAMA_HOST and AGENT_LANG_OLLAMA_TIMEOUT_MS=200, and each copied
+  environment drops the parent AGENT_LANG_OLLAMA_TIMEOUT_MS.
+- test/terminal-env.c:  the helpers `env_one` and `mode_is`. Row 10 runs
+  append-log and checks the log `one\n` (mode 0600) and the directories
+  .local, .local/state and .local/state/fsq (mode 0700). Row 11 sets a
+  parent AGENT_LANG_OLLAMA_TIMEOUT_MS=5 and checks the row environments:
+  ollama-timeout has 200 and the mock host, timeout-bad has 2s,
+  ollama-stream and append-log have no value.
+- test/term/:  34 new files (NAME.lang, NAME.code and NAME.out for the
+  11 rows, confirm-pipe.in (`y` and a newline) and timeout-bad.err
+  (D11);  timeout-bad has no .out).
+
+| Id | Deviation |
+|---|---|
+| D1 | No builder agent. The wf-builder (Fable) and the opus fallback died on `[reasoning_extraction]` 6 times, each before an edit:  2026-10-24 Fable req_011CgMU7UpK79vHt1mCSNtJF and opus req_011CgMUBkkcUHu7jfP6b94wM;  2026-10-25 Fable req_011CgNgYwJbtR1JkB2Vqbcuw and opus req_011CgNgaTHCF1sLwFLvorLqr;  2026-10-26 (A2) Fable req_011CgQxWcCDyXCRcWAFyR8QV and opus req_011CgQxYcKxwCmTfFdjXJQNf. The main loop built A2 by hand in 4 sessions. |
+| D2 | STEP 0.1:  Claude made 96e5473 (`-s`, author Onyeka Obi) and pushed it at the USER request "comit and push" (2026-10-26). It is the A1 commit;  tree 707caeee. |
+| D3 | An empty AGENT_LANG_OLLAMA_TIMEOUT_MS is no value (300000), as S7 Q15 for OLLAMA_HOST. |
+| D4 | `appendLog` writes the text as given (one write, no newline added):  the guest gives the newline. Each missing directory above the file (each `/` prefix after the first byte) gets `mkdir` with mode 0700 after an `lstat` ENOENT. |
+| D5 | `realPath` removes the trailing slashes of the leading part before realpath(3), thus `FILE/` resolves. A rest component that is empty (`a//b`, a trailing `/`), `.` or `..` gives `inl` `realPath: PATH: a component after the leading part is empty, . or ..`. |
+| D6 | `confirm`:  a prompt write that fails gives false. An end of input after `y` with no newline gives true. 256 bytes with no newline give false. |
+| D7 | M3 changes two sites. A mutant that only reads fd 0 fails at the prompt write (the read end of a pipe), and thus survives for a wrong reason. |
+| D8 | The 24 path regressions make the expected texts that depend on the host at test time:  the mtime (`lstat`), the cwd (realpath(3) of the leading directory), strerror(EXDEV) (macOS `Cross-device link`, glibc `Invalid cross-device link`) and the clock (each number from `time(NULL)` before the run to `time(NULL)` after it, in order). |
+| D9 | Terminal 42, not 41:  the stall row ollama-timeout is a terminal row, as PLAN 10.7 M11 and the A2 prompt say. The PLAN 10.6 terminal target (47) does not count the stall row;  thus the S9 terminal target is 48. Terminal environment row 10 checks the log HOME, and row 11 checks the variable in the row environments. |
+| D10 | The terminal rows write fixed text for host values:  `inr` for a `stat` and a `realPath` that succeed (the mtime and the cwd change), `true` for `now` at or after 1700000000, and `some` for `getEnv` PATH. The path regressions check the values. |
+
+| D11 | test/term/timeout-bad.err holds the full IO_ENV line and its newline, as spin.err. The prefix with a space at the end failed `git diff --cached --check` (trailing whitespace) after `git add`. |
+| D12 | The first M6 anchor (`rename(from, to)` in place of `rename_excl(from, to)`) made `rename_excl` an unused function, thus the build failed (`-Werror`) and no row ran. That is not a valid kill. The M6 mutant now adds `(void)rename_excl;`, and the second run is a row kill. |
+
+| Id | Mutant | Killer |
+|---|---|---|
+| M1 | `confirm` takes each answer that starts with `y` | path regression `FAIL IO driver: confirm yep M1: status 0, 4 bytes "true"` (KILLED;  then `FAIL fs row: confirm yep M1: the prompt or the socket pair`) |
+| M2 | `confirm` gives true when `/dev/tty` does not open | terminal `FAIL terminal confirm-no-tty: the output differs from test/term/confirm-no-tty.out` (KILLED;  then confirm-pipe) |
+| M3 | `confirm` reads standard input and writes the prompt to standard output (2 sites, D7) | terminal `FAIL terminal confirm-no-tty: the output differs from test/term/confirm-no-tty.out` (KILLED;  then `FAIL terminal confirm-pipe: the output differs from test/term/confirm-pipe.out`) |
+| M4 | `appendLog` opens with `O_TRUNC`, not `O_APPEND` | path regression `FAIL fs check: appendLog two appends M4: build/fs/pr/s9-log/state/fsq/actions.log holds 4 bytes "two\n"` (KILLED) |
+| M5 | `appendLog` has no `O_NOFOLLOW` | path regression `FAIL IO driver: appendLog link refused M5: status 0, 4 bytes "unit"` (KILLED) |
+| M6 | `moveExcl` is a plain `rename` (D12) | path regression `FAIL IO driver: moveExcl destination there M6: status 0, 4 bytes "unit"` (KILLED) |
+| M7 | `moveExcl` copies at `EXDEV` | path regression `FAIL IO driver: moveExcl EXDEV no copy M7: status 0, 4 bytes "unit"` (KILLED) |
+| M8 | `readFileMax` ignores N | path regression `FAIL IO driver: readFileMax 4 of 10 bytes M8: status 0, 12 bytes ""0123456789""` (KILLED) |
+| M9 | `realPath` is lexical only (`strdup` in place of realpath(3)) | path regression `FAIL IO driver: realPath missing tail: status 0, 28 bytes ""build/fs/pr/s9/d/new/x.txt""` (KILLED;  then `realPath link out of the root M9` and `realPath dot dot in the rest`) |
+| M10 | `stat` uses `stat`, not `lstat` | path regression `FAIL IO driver: stat link M10: status 0, 44 bytes "{"kind":"file","size":10,"mtime":1793411548}"` (KILLED) |
+| M11 | the timeout variable is not read | terminal `FAIL terminal ollama-timeout: the output differs from test/term/ollama-timeout.out` (KILLED;  then `FAIL terminal timeout-bad: want exit 1, got 0`) |
+
+M1 to M11 ran after `git add`, each with `make -B check`, and each was
+restored from the index (`git diff --quiet` gives 0). The runner is
+s9a2-mutants.py in the work folder (each anchor must occur once, one
+log for each mutant). After the restore, `make -B check` is GREEN and
+`make -B check-clang` gives rc 0 (the final gate, with D11).
+
+#### A2 review
+
+The review reproduced a confirmation error: a line of 256 `n` bytes
+followed by `yes` and a newline rejected the first prompt but approved
+the next one with the same line. `confirm_tty` now drains an overlong
+line through its newline or end of input before another prompt reads.
+Two C regressions check that its tail cannot approve the next prompt
+and that an answer on the following line is preserved.
+
+After the fix, `make check` passes, including `check-clang`: path
+regressions 327, terminal environment 11, terminal 42, all with zero
+failures. The review found no CI or test weakening.

@@ -1,0 +1,4 @@
+-- Writes the stat response of a.txt (S9) and that of a missing path. The
+-- mtime changes at each run, thus the row writes inr for a.txt.
+def show : Sum Text Json -> Text := fun (r : Sum Text Json) => either (fun (e : Text) => textAppend "inl " e) (fun (j : Json) => "inr") r
+def main : IO Unit := bind (stat "build/fs/term/stat-file/a.txt") (fun (a : Sum Text Json) => bind (stat "build/fs/term/stat-file/none") (fun (b : Sum Text Json) => write (textAppend (show a) (textAppend "\n" (textAppend (show b) "\n")))))

@@ -1,0 +1,4 @@
+-- Writes the readFileMax response of the first 4 bytes of the 10 byte file
+-- f.txt (S9).
+def show : Sum Text Text -> Text := fun (r : Sum Text Text) => either (fun (e : Text) => textAppend "inl " e) (fun (t : Text) => t) r
+def main : IO Unit := bind (readFileMax "build/fs/term/read-file-max/f.txt" 4) (fun (r : Sum Text Text) => write (textAppend (show r) "\n"))

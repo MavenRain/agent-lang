@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "front/front.h"
@@ -151,6 +153,9 @@ static int pr_force_exdev = 0;
    row may connect to (port 11434). */
 static const char *pr_ollama_host = NULL;
 static uint32_t pr_ollama_timeout_ms = 0;
+/* The S9 seams: the terminal of confirm and the file of appendLog. */
+static int pr_tty_fd = -1;
+static const char *pr_log_path = NULL;
 
 /* Runs SOURCE in the IO driver: gives the status (-1 when the run did not
    start), *BYTES (malloc'd, *LEN bytes and a NUL after them; NULL when
@@ -172,7 +177,7 @@ static int io_driver_exec(const char *source, const char *input, int argc, char 
   stream = read_only ? fopen("/dev/null", "r") : open_memstream(bytes, len);
   if (in && stream && checked(&arena, &m, diag, source) && io_main(&m, &index)) {
     IoEnv env = {budget, in, stream, argc, argv, pr_trash_root, pr_trash_form, pr_force_exdev, pr_ollama_host,
-                 pr_ollama_timeout_ms};
+                 pr_ollama_timeout_ms, pr_tty_fd, pr_log_path};
     got = io_run(&m, def_value(&m, index), &env);
   }
   if (in) fclose(in);
@@ -1035,6 +1040,211 @@ static int fs_write_rows(void) {
     pr_trash_root = PR_TRASH_ROOT;
     pr_trash_form = TRASH_MACOS;
   }
+  return failed;
+}
+
+/* The S9 chunk A2 rows: 3 for each of the 8 operations stat, realPath,
+   now, readFileMax, moveExcl, appendLog, confirm and getEnv. The labels
+   with a mutant name are the killer rows of PLAN 10.7. */
+#define FS_S9 FS_W("s9")
+static const FsItem fs_s9_items[] = {
+  {"f.txt", FS_FILE, FS_BYTES("0123456789"), NULL, 0},
+  {"l", FS_LINK, NULL, 0, "f.txt", 0},
+  {"d", FS_DIR, NULL, 0, NULL, 0},
+  {"out", FS_DIR, NULL, 0, NULL, 0},
+  {"out/t.txt", FS_FILE, FS_BYTES("t"), NULL, 0},
+  {"root", FS_DIR, NULL, 0, NULL, 0},
+  {"root/l", FS_LINK, NULL, 0, "../out", 0},
+};
+static const FsItem fs_s9_log_link[] = {
+  {"t.txt", FS_FILE, FS_BYTES("x"), NULL, 0},
+  {"actions.log", FS_LINK, NULL, 0, "t.txt", 0},
+};
+
+/* A stat row: the kind KIND, then the lstat size and mtime of PATH. */
+static int fs_stat_case(const char *label, const char *path, const char *kind) {
+  char call[512];
+  char out[512];
+  struct stat st;
+  int ok = lstat(path, &st) == 0 && snprintf(call, sizeof call, "stat \"%s\"", path) < (int)sizeof call
+    && snprintf(out, sizeof out, "{\"kind\":\"%s\",\"size\":%lld,\"mtime\":%lld}", kind, (long long)st.st_size,
+                (long long)st.st_mtime) < (int)sizeof out;
+  if (!ok) {
+    cases_run++;
+    fprintf(stderr, "FAIL fs row: %s: no lstat of %s\n", label, path);
+    return 0;
+  }
+  return fs_case(label, call, 0, out);
+}
+
+/* A realPath row: the real path of DIR, then REST. */
+static int fs_real_case(const char *label, const char *call, const char *dir, const char *rest) {
+  char out[1024];
+  char *real = realpath(dir, NULL);
+  int ok = real != NULL && snprintf(out, sizeof out, "\"%s%s\"", real, rest) < (int)sizeof out;
+  free(real);
+  if (!ok) {
+    cases_run++;
+    fprintf(stderr, "FAIL fs row: %s: no real path of %s\n", label, dir);
+    return 0;
+  }
+  return fs_case(label, call, 1, out);
+}
+
+/* A now row: SOURCE writes COUNT numbers, each with a space after it.
+   Each is from the clock before the run to the clock after it, and none
+   is less than the number before it. */
+static int fs_now_case(const char *label, const char *source, int count) {
+  Diag diag;
+  char *bytes = NULL;
+  char *at = NULL;
+  size_t len = 0;
+  time_t before = time(NULL);
+  int got = io_driver_exec(source, "", 0, NULL, EVAL_FUEL_STEPS, 0, &diag, &bytes, &len);
+  time_t after = time(NULL);
+  long long last = (long long)before;
+  int ok = got == 0 && !diag.set && bytes != NULL;
+  int i;
+  cases_run++;
+  at = bytes;
+  for (i = 0; ok && i < count; i++) {
+    char *end = at;
+    long long value = strtoll(at, &end, 10);
+    ok = end != at && *end == ' ' && value >= last && value <= (long long)after;
+    last = value;
+    at = end + 1;
+  }
+  ok = ok && (size_t)(at - bytes) == len;
+  if (!ok) {
+    fprintf(stderr, "FAIL IO driver: %s: status %d, %zu bytes \"%.*s\"\n", label, got, len, (int)len, bytes ? bytes : "");
+    diag_print(&diag, stderr);
+  }
+  free(bytes);
+  return ok;
+}
+
+/* A confirm row: the answer ANSWER (LEN bytes, then the end of input) is
+   in one end of a socket pair, and pr_tty_fd is the other end. The guest
+   writes true or false. The prompt must come back at the first end. */
+static int fs_confirm_program(const char *label, const char *source, const char *answer, size_t len,
+                              const char *out, const char *wanted_prompt) {
+  char prompt[64];
+  int sv[2] = {-1, -1};
+  ssize_t got = -1;
+  int ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && write(sv[0], answer, len) == (ssize_t)len
+    && shutdown(sv[0], SHUT_WR) == 0;
+  pr_tty_fd = ok ? sv[1] : -1;
+  ok = ok && io_driver_case(label, source, "", 0, NULL, EVAL_FUEL_STEPS, out, 0, NULL);
+  pr_tty_fd = -1;
+  if (sv[1] >= 0) close(sv[1]);
+  got = ok ? read(sv[0], prompt, sizeof prompt) : -1;
+  ok = ok && got == (ssize_t)strlen(wanted_prompt) && memcmp(prompt, wanted_prompt, strlen(wanted_prompt)) == 0;
+  if (sv[0] >= 0) close(sv[0]);
+  if (!ok) fprintf(stderr, "FAIL fs row: %s: the prompt or the socket pair\n", label);
+  return ok;
+}
+
+static int fs_confirm_case(const char *label, const char *answer, size_t len, const char *out) {
+  return fs_confirm_program(label,
+    "def main : IO Unit := bind (confirm \"ok? \") (fun (b : Bool) => write (jsonRender (jbool b)))\n",
+    answer, len, out, "ok? ");
+}
+
+/* An overlong line must not answer the next confirmation with its tail. */
+static int fs_confirm_long_case(const char *label, int next_answer) {
+  char answer[262];
+  memset(answer, 'n', 256u);
+  memcpy(answer + 256u, next_answer ? "no!\ny\n" : "yes\ny\n", 6u);
+  return fs_confirm_program(label,
+    "def main : IO Unit := bind (confirm \"ok? \") (fun (a : Bool) => bind (confirm \"ok? \")"
+    " (fun (b : Bool) => write (textAppend (jsonRender (jbool a)) (jsonRender (jbool b)))))\n",
+    answer, next_answer ? sizeof answer : sizeof answer - 2u, next_answer ? "falsetrue" : "falsefalse", "ok? ok? ");
+}
+
+/* A getEnv row: "none", or "some " and the value of NAME. */
+static int fs_env_case(const char *label, const char *name, const char *out) {
+  char source[512];
+  int len = snprintf(source, sizeof source,
+    "def main : IO Unit := bind (getEnv \"%s\") (fun (o : Option Text) => write (option \"none\""
+    " (fun (t : Text) => textAppend \"some \" t) o))\n", name);
+  if (len < 0 || (size_t)len >= sizeof source) {
+    cases_run++;
+    fprintf(stderr, "FAIL fs row: %s: the source is too long\n", label);
+    return 0;
+  }
+  return io_driver_case(label, source, "", 0, NULL, EVAL_FUEL_STEPS, out, 0, NULL);
+}
+
+#define FS_S9_SHOWN "def shown : Int64 -> Text := fun (t : Int64) => textAppend (jsonRender (jnum (inl t))) \" \"\n"
+
+static int fs_s9_rows(void) {
+  char exdev[256];
+  int failed = 0;
+  failed += !fs_tree(FS_S9, fs_s9_items, FS_COUNT(fs_s9_items));
+  failed += !fs_stat_case("stat file", FS_S9 "/f.txt", "file");
+  failed += !fs_stat_case("stat link M10", FS_S9 "/l", "link");
+  failed += !fs_case("stat missing path", "stat \"" FS_S9 "/none\"", 0, "inl stat: " FS_S9 "/none: No such file or directory");
+  failed += !fs_real_case("realPath missing tail", "realPath \"" FS_S9 "/d/new/x.txt\"", FS_S9 "/d", "/new/x.txt");
+  failed += !fs_real_case("realPath link out of the root M9", "realPath \"" FS_S9 "/root/l/t.txt\"", FS_S9 "/out", "/t.txt");
+  failed += !fs_case("realPath dot dot in the rest", "realPath \"" FS_S9 "/d/none/../x\"", 1,
+    "inl realPath: " FS_S9 "/d/none/../x: a component after the leading part is empty, . or ..");
+  failed += !fs_now_case("now one", FS_S9_SHOWN "def main : IO Unit := bind now (fun (t : Int64) => write (shown t))\n", 1);
+  failed += !fs_now_case("now two in order", FS_S9_SHOWN
+    "def main : IO Unit := bind now (fun (a : Int64) => bind now (fun (b : Int64) => write (textAppend (shown a) (shown b))))\n", 2);
+  failed += !fs_now_case("now three in order", FS_S9_SHOWN
+    "def main : IO Unit := bind now (fun (a : Int64) => bind now (fun (b : Int64) => bind now (fun (c : Int64) =>"
+    " write (textAppend (shown a) (textAppend (shown b) (shown c))))))\n", 3);
+  failed += !fs_case("readFileMax 4 of 10 bytes M8", "readFileMax \"" FS_S9 "/f.txt\" 4", 1, "\"0123\"");
+  failed += !fs_case("readFileMax count above 16 MiB", "readFileMax \"" FS_S9 "/f.txt\" 16777217", 1,
+    "inl readFileMax: " FS_S9 "/f.txt: the byte count is not from 0 to 16777216");
+  failed += !fs_case("readFileMax link refused", "readFileMax \"" FS_S9 "/l\" 4", 1,
+    "inl readFileMax: " FS_S9 "/l: Too many levels of symbolic links");
+  failed += !(fs_tree(FS_W("s9-mx-file"), fs_a_txt, FS_COUNT(fs_a_txt))
+    && fs_write_case("moveExcl file", "moveExcl \"" FS_W("s9-mx-file") "/a.txt\" \"" FS_W("s9-mx-file") "/b.txt\"", "unit")
+    && fs_gone("moveExcl file", FS_W("s9-mx-file") "/a.txt")
+    && fs_bytes("moveExcl file", FS_W("s9-mx-file") "/b.txt", FS_BYTES("alpha")));
+  failed += !(fs_tree(FS_W("s9-mx-there"), fs_two_files, FS_COUNT(fs_two_files))
+    && fs_write_case("moveExcl destination there M6",
+      "moveExcl \"" FS_W("s9-mx-there") "/a.txt\" \"" FS_W("s9-mx-there") "/b.txt\"",
+      "inl moveExcl: " FS_W("s9-mx-there") "/b.txt: File exists")
+    && fs_bytes("moveExcl destination there M6", FS_W("s9-mx-there") "/a.txt", FS_BYTES("alpha"))
+    && fs_bytes("moveExcl destination there M6", FS_W("s9-mx-there") "/b.txt", FS_BYTES("beta")));
+  snprintf(exdev, sizeof exdev, "inl moveExcl: " FS_W("s9-mx-exdev") "/a.txt: %s", strerror(EXDEV));
+  pr_force_exdev = 1;
+  failed += !(fs_tree(FS_W("s9-mx-exdev"), fs_a_txt, FS_COUNT(fs_a_txt))
+    && fs_write_case("moveExcl EXDEV no copy M7",
+      "moveExcl \"" FS_W("s9-mx-exdev") "/a.txt\" \"" FS_W("s9-mx-exdev") "/b.txt\"", exdev)
+    && fs_bytes("moveExcl EXDEV no copy M7", FS_W("s9-mx-exdev") "/a.txt", FS_BYTES("alpha"))
+    && fs_gone("moveExcl EXDEV no copy M7", FS_W("s9-mx-exdev") "/b.txt"));
+  pr_force_exdev = 0;
+  pr_log_path = FS_W("s9-log") "/state/fsq/actions.log";
+  failed += !(fs_tree(FS_W("s9-log"), NULL, 0)
+    && io_driver_case("appendLog two appends M4",
+      "def main : IO Unit := bind (appendLog \"one\\n\") (fun (a : Sum Text Unit) => bind (appendLog \"two\\n\")"
+      " (fun (r : Sum Text Unit) => either (fun (e : Text) => write (textAppend \"inl \" e)) (fun (u : Unit) => write \"unit\") r))\n",
+      "", 0, NULL, EVAL_FUEL_STEPS, "unit", 0, NULL)
+    && fs_bytes("appendLog two appends M4", FS_W("s9-log") "/state/fsq/actions.log", FS_BYTES("one\ntwo\n"))
+    && fs_mode("appendLog two appends M4", FS_W("s9-log") "/state/fsq/actions.log", 0600)
+    && fs_mode("appendLog two appends M4", FS_W("s9-log") "/state", 0700)
+    && fs_mode("appendLog two appends M4", FS_W("s9-log") "/state/fsq", 0700));
+  pr_log_path = FS_W("s9-log-link") "/actions.log";
+  failed += !(fs_tree(FS_W("s9-log-link"), fs_s9_log_link, FS_COUNT(fs_s9_log_link))
+    && fs_write_case("appendLog link refused M5", "appendLog \"y\"",
+      "inl appendLog: " FS_W("s9-log-link") "/actions.log: Too many levels of symbolic links")
+    && fs_bytes("appendLog link refused M5", FS_W("s9-log-link") "/t.txt", FS_BYTES("x")));
+  pr_log_path = NULL;
+  failed += !fs_write_case("appendLog no HOME", "appendLog \"y\"", "inl appendLog: HOME is not set");
+  failed += !fs_confirm_case("confirm yes", "yes\n", 4u, "true");
+  failed += !fs_confirm_case("confirm yep M1", "yep\n", 4u, "false");
+  failed += !fs_confirm_case("confirm y at the end of input", "y", 1u, "true");
+  failed += !fs_confirm_long_case("confirm overlong tail cannot approve the next prompt", 0);
+  failed += !fs_confirm_long_case("confirm overlong line preserves the next answer", 1);
+  setenv("AGENT_LANG_PR_ENV", "a b", 1);
+  unsetenv("AGENT_LANG_PR_NONE");
+  failed += !fs_env_case("getEnv set", "AGENT_LANG_PR_ENV", "some a b");
+  failed += !fs_env_case("getEnv not set", "AGENT_LANG_PR_NONE", "none");
+  failed += !fs_env_case("getEnv NUL byte", "AGENT_LANG_PR_ENV\\x00", "none");
+  unsetenv("AGENT_LANG_PR_ENV");
   return failed;
 }
 
@@ -2065,6 +2275,7 @@ int main(void) {
     failed += !io_loop_rounds();
     failed += fs_read_rows();
     failed += fs_write_rows();
+    failed += fs_s9_rows();
     failed += ollama_response_rows();
     failed += ollama_rows();
   }

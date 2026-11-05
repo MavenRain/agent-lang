@@ -5,6 +5,12 @@
    (Q12 (a)) or inr of the value: a value, not an exit. ollama (S7) gives
    inl of `ollama: URL: TEXT` (Q18 (a)) or inr of the response objects. */
 #define _POSIX_C_SOURCE 200809L
+/* moveExcl: renamex_np (macOS) and renameat2 (Linux) are not POSIX. */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#else
+#define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +46,14 @@ typedef struct {
   uint32_t copy;
   uint32_t trash;
   uint32_t ollama;
+  uint32_t stat;
+  uint32_t real_path;
+  uint32_t now;
+  uint32_t read_file_max;
+  uint32_t move_excl;
+  uint32_t append_log;
+  uint32_t confirm;
+  uint32_t get_env;
   uint32_t jnum;
   uint32_t jstr;
   uint32_t jarr;
@@ -51,12 +65,12 @@ typedef struct {
 } IoNames;
 
 /* The object keys, in the PLAN 6.2 order of each object (kickoff 1.3). */
-typedef enum { KEY_NAME, KEY_KIND, KEY_PATH, KEY_LINE, KEY_TEXT, KEY_TOTAL, KEY_FREE, KEY_AVAILABLE, KEY_COUNT } Key;
+typedef enum { KEY_NAME, KEY_KIND, KEY_PATH, KEY_LINE, KEY_TEXT, KEY_TOTAL, KEY_FREE, KEY_AVAILABLE, KEY_SIZE, KEY_MTIME, KEY_COUNT } Key;
 
 /* The listDir kinds (S6 Q16 (a)), from lstat. */
 typedef enum { KIND_FILE, KIND_DIR, KIND_LINK, KIND_OTHER, KIND_COUNT } Kind;
 
-static const char *const key_names[KEY_COUNT] = {"name", "kind", "path", "line", "text", "total", "free", "available"};
+static const char *const key_names[KEY_COUNT] = {"name", "kind", "path", "line", "text", "total", "free", "available", "size", "mtime"};
 static const char *const kind_names[KIND_COUNT] = {"file", "dir", "link", "other"};
 
 /* The environment and the values that each response shares: one key
@@ -85,6 +99,14 @@ typedef enum {
   LAYER_COPY,
   LAYER_TRASH,
   LAYER_OLLAMA,
+  LAYER_STAT,
+  LAYER_REAL_PATH,
+  LAYER_NOW,
+  LAYER_READ_FILE_MAX,
+  LAYER_MOVE_EXCL,
+  LAYER_APPEND_LOG,
+  LAYER_CONFIRM,
+  LAYER_GET_ENV,
   LAYER_OTHER
 } Layer;
 
@@ -140,6 +162,10 @@ static int io_names(const Machine *m, IoNames *n) {
     && find_ctor(m, layer, "makeDirOp", 2u, &n->make_dir) && find_ctor(m, layer, "moveOp", 3u, &n->move)
     && find_ctor(m, layer, "copyOp", 3u, &n->copy) && find_ctor(m, layer, "trashOp", 2u, &n->trash)
     && find_ctor(m, layer, "ollamaOp", 3u, &n->ollama)
+    && find_ctor(m, layer, "statOp", 2u, &n->stat) && find_ctor(m, layer, "realPathOp", 2u, &n->real_path)
+    && find_ctor(m, layer, "nowOp", 1u, &n->now) && find_ctor(m, layer, "readFileMaxOp", 3u, &n->read_file_max)
+    && find_ctor(m, layer, "moveExclOp", 3u, &n->move_excl) && find_ctor(m, layer, "appendLogOp", 2u, &n->append_log)
+    && find_ctor(m, layer, "confirmOp", 2u, &n->confirm) && find_ctor(m, layer, "getEnvOp", 2u, &n->get_env)
     && find_family(m, "Json", &json) && find_family(m, "JsonList", &list) && find_family(m, "JsonFields", &fields)
     && find_ctor(m, json, "jnum", 1u, &n->jnum) && find_ctor(m, json, "jstr", 1u, &n->jstr)
     && find_ctor(m, json, "jarr", 1u, &n->jarr) && find_ctor(m, json, "jobj", 1u, &n->jobj)
@@ -165,6 +191,14 @@ static Layer layer_of(const IoNames *n, const Value *layer) {
   if (layer->inst == n->copy) return LAYER_COPY;
   if (layer->inst == n->trash) return LAYER_TRASH;
   if (layer->inst == n->ollama) return LAYER_OLLAMA;
+  if (layer->inst == n->stat) return LAYER_STAT;
+  if (layer->inst == n->real_path) return LAYER_REAL_PATH;
+  if (layer->inst == n->now) return LAYER_NOW;
+  if (layer->inst == n->read_file_max) return LAYER_READ_FILE_MAX;
+  if (layer->inst == n->move_excl) return LAYER_MOVE_EXCL;
+  if (layer->inst == n->append_log) return LAYER_APPEND_LOG;
+  if (layer->inst == n->confirm) return LAYER_CONFIRM;
+  if (layer->inst == n->get_env) return LAYER_GET_ENV;
   return LAYER_OTHER;
 }
 
@@ -931,6 +965,257 @@ static const Value *copy_path(Machine *m, const Value *from_arg, const Value *to
   return fs_copy_top(&f, from, to) ? fs_unit(m) : fs_fault_value(m, "copy", &f);
 }
 
+/* jnum (inl N) of the signed N: an mtime before the epoch stays. */
+static const Value *json_int(Machine *m, const IoNames *n, int64_t value) {
+  const Value *num = val_int64(m, value);
+  const Value *sum = num == NULL ? NULL : val_make(m, OP_INL, 0, 1, num, NULL, NULL);
+  return sum == NULL ? NULL : val_ctor(m, n->jnum, &sum, 1u);
+}
+
+/* stat (S9 row 14, O-S9-5 (a)): lstat of PATH, thus a link gives the kind
+   link. {"kind", "size", "mtime"}: the Q16 kind, st_size in bytes and
+   st_mtime in seconds after the epoch. */
+static const Value *stat_path(Machine *m, const IoNames *n, const IoRun *run, const Value *arg) {
+  const char *path = NULL;
+  const Value *fields = NULL;
+  struct stat st;
+  if (!fs_text(m, arg, &path)) return NULL;
+  if (path == NULL) return fs_fail(m, "stat", NULL, "the path holds a NUL byte");
+  if (lstat(path, &st) != 0) return fs_fail(m, "stat", path, strerror(errno));
+  fields = json_field(m, n, run->key[KEY_MTIME], json_int(m, n, (int64_t)st.st_mtime), run->jf_nil);
+  fields = json_field(m, n, run->key[KEY_SIZE], json_num(m, n, (uint64_t)st.st_size), fields);
+  fields = json_field(m, n, run->key[KEY_KIND], run->kind[kind_of(st.st_mode)], fields);
+  return fs_ok(m, json_wrap(m, n->jobj, fields));
+}
+
+/* 1 when no component of REST is empty, `.` or `..`. */
+static int fs_plain_rest(const char *rest) {
+  const char *c = rest;
+  int plain = 1;
+  while (plain && *c != '\0') {
+    size_t len = strcspn(c, "/");
+    int dots = (len == 1u && c[0] == '.') || (len == 2u && c[0] == '.' && c[1] == '.');
+    plain = len != 0u && !dots && !(c[len] == '/' && c[len + 1u] == '\0');
+    c += c[len] == '/' ? len + 1u : len;
+  }
+  return plain;
+}
+
+/* realPath (S9 row 15): realpath(3) of the longest leading part of PATH
+   that is there, then the other components as given. A `.`, `..` or
+   empty component in that rest gives inl. CUT is the start of the rest:
+   while the leading part is not there (ENOENT), it goes back one
+   component. */
+static const Value *real_path(Machine *m, const Value *arg) {
+  const char *path = NULL;
+  const char *rest = NULL;
+  char *resolved = NULL;
+  char *out = NULL;
+  size_t cut = 0;
+  size_t len = 0;
+  size_t sep = 0;
+  int error = 0;
+  int more = 1;
+  if (!fs_text(m, arg, &path)) return NULL;
+  if (path == NULL) return fs_fail(m, "realPath", NULL, "the path holds a NUL byte");
+  if (path[0] == '\0') return fs_fail(m, "realPath", path, strerror(ENOENT));
+  cut = strlen(path);
+  while (more) {
+    size_t end = cut;
+    char *head = NULL;
+    while (end > 1u && path[end - 1u] == '/') end--;
+    head = end == 0u ? strdup(".") : strndup(path, end);
+    resolved = head == NULL ? NULL : realpath(head, NULL);
+    error = head == NULL ? ENOMEM : resolved == NULL ? errno : 0;
+    free(head);
+    more = error == ENOENT && end > 0u && !(end == 1u && path[0] == '/');
+    while (more && end > 0u && path[end - 1u] != '/') end--;
+    cut = more ? end : cut;
+  }
+  if (resolved == NULL) return fs_fail(m, "realPath", path, strerror(error));
+  rest = path + cut;
+  if (!fs_plain_rest(rest)) {
+    free(resolved);
+    return fs_fail(m, "realPath", path, "a component after the leading part is empty, . or ..");
+  }
+  len = strlen(resolved);
+  sep = rest[0] != '\0' && resolved[len - 1u] != '/' ? 1u : 0u;
+  out = arena_alloc(m->arena, len + sep + strlen(rest) + 1u);
+  if (out != NULL) {
+    memcpy(out, resolved, len);
+    memcpy(out + len, "/", sep);
+    memcpy(out + len + sep, rest, strlen(rest) + 1u);
+  }
+  free(resolved);
+  if (out == NULL) {
+    diag_fail(m->diag, "OOM", m->def, "no memory for the real path of %s", path);
+    return NULL;
+  }
+  return fs_ok(m, val_text(m, out, strlen(out)));
+}
+
+/* now (S9 row 16): CLOCK_REALTIME in seconds after the epoch. */
+static const Value *now_seconds(Machine *m) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+    diag_fail(m->diag, "IO_CLOCK", m->def, "clock_gettime: %s", strerror(errno));
+    return NULL;
+  }
+  return val_int64(m, (int64_t)ts.tv_sec);
+}
+
+#define READ_MAX_BYTES ((int64_t)16 << 20)
+
+/* readFileMax (S9 row 17): open with O_NOFOLLOW, then at most N bytes. An
+   N that is not from 0 to 16 MiB gives inl, a directory EISDIR. */
+static const Value *read_file_max(Machine *m, const Value *arg, const Value *count) {
+  const char *path = NULL;
+  const Value *text = NULL;
+  struct stat st;
+  char *buf = NULL;
+  size_t want = 0;
+  size_t used = 0;
+  ssize_t got = 1;
+  int fd = -1;
+  int error = 0;
+  if (!fs_text(m, arg, &path)) return NULL;
+  if (count->kind != VAL_INT64) {
+    diag_fail(m->diag, "INTERNAL", m->def, "readFileMax got a count that is not an Int64");
+    return NULL;
+  }
+  if (path == NULL) return fs_fail(m, "readFileMax", NULL, "the path holds a NUL byte");
+  if (count->i64 < 0 || count->i64 > READ_MAX_BYTES) return fs_fail(m, "readFileMax", path, "the byte count is not from 0 to 16777216");
+  want = (size_t)count->i64;
+  fd = open(path, O_RDONLY | O_NOFOLLOW);
+  if (fd < 0) return fs_fail(m, "readFileMax", path, strerror(errno));
+  error = fstat(fd, &st) != 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : 0;
+  buf = error == 0 ? malloc(want + 1u) : NULL;
+  if (error == 0 && buf == NULL) error = ENOMEM;
+  while (error == 0 && got > 0 && used < want) {
+    got = read(fd, buf + used, want - used);
+    error = got < 0 && errno != EINTR ? errno : 0;
+    used += got > 0 ? (size_t)got : 0u;
+    got = got < 0 ? 1 : got;
+  }
+  close(fd);
+  text = error == 0 ? arena_text(m, buf, used) : NULL;
+  free(buf);
+  return error != 0 ? fs_fail(m, "readFileMax", path, strerror(error)) : fs_ok(m, text);
+}
+
+/* A rename that refuses a TO that is there, in one step: macOS
+   renamex_np with RENAME_EXCL, Linux renameat2 with RENAME_NOREPLACE.
+   Gives 0, or the errno. */
+static int rename_excl(const char *from, const char *to) {
+#ifdef __APPLE__
+  return renamex_np(from, to, RENAME_EXCL) == 0 ? 0 : errno;
+#else
+  return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0 ? 0 : errno;
+#endif
+}
+
+/* moveExcl (S9 row 21): a move with no race window. EXDEV (or
+   FORCE_EXDEV) gives inl with no copy, thus the source stays. */
+static const Value *move_excl(Machine *m, const IoRun *run, const Value *from_arg, const Value *to_arg) {
+  const char *from = NULL;
+  const char *to = NULL;
+  int error = 0;
+  if (!fs_two_paths(m, from_arg, to_arg, &from, &to)) return NULL;
+  if (from == NULL || to == NULL) return fs_fail(m, "moveExcl", NULL, "the path holds a NUL byte");
+  error = run->env->force_exdev ? EXDEV : rename_excl(from, to);
+  if (error == 0) return fs_unit(m);
+  return fs_fail(m, "moveExcl", error == EEXIST ? to : from, strerror(error));
+}
+
+/* appendLog (S9 row 22, R1 (a)): one write of TEXT at the end of LOG_PATH
+   (NULL: no HOME). It makes each missing directory above the file with
+   mode 0700, then opens the file with O_APPEND, O_CREAT and O_NOFOLLOW,
+   mode 0600. The text goes as given: the guest gives the newline. */
+static const Value *append_log(Machine *m, const IoRun *run, const Value *arg) {
+  const char *log = run->env->log_path;
+  const Value *response = NULL;
+  struct stat st;
+  char *dir = NULL;
+  char *slash = NULL;
+  int fd = -1;
+  int error = 0;
+  if (arg->kind != VAL_TEXT) {
+    diag_fail(m->diag, "INTERNAL", m->def, "appendLog got a value that is not a text");
+    return NULL;
+  }
+  if (log == NULL) return fs_fail(m, "appendLog", NULL, "HOME is not set");
+  dir = strdup(log);
+  if (dir == NULL) return fs_fail(m, "appendLog", log, strerror(ENOMEM));
+  slash = dir[0] == '\0' ? NULL : strchr(dir + 1, '/');
+  while (error == 0 && slash != NULL) {
+    *slash = '\0';
+    error = lstat(dir, &st) == 0 ? 0 : errno != ENOENT ? errno : mkdir(dir, 0700) == 0 ? 0 : errno;
+    if (error == 0) {
+      *slash = '/';
+      slash = strchr(slash + 1, '/');
+    }
+  }
+  response = error != 0 ? fs_fail(m, "appendLog", dir, strerror(error)) : NULL;
+  free(dir);
+  if (error != 0) return response;
+  fd = open(log, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600);
+  if (fd < 0) return fs_fail(m, "appendLog", log, strerror(errno));
+  error = fs_write_all(fd, arg->name, (size_t)arg->nat);
+  error = close(fd) != 0 && error == 0 ? errno : error;
+  return error != 0 ? fs_fail(m, "appendLog", log, strerror(error)) : fs_unit(m);
+}
+
+#define CONFIRM_LINE 256u
+
+/* confirm (S9 row 23, R2 (a)): writes PROMPT to the terminal (TTY_FD, or
+   /dev/tty with O_RDWR and O_NOCTTY when TTY_FD is -1), then reads one
+   line of at most 256 bytes. Only `y` or `yes` with the newline removed
+   (the exact bytes) gives true. Each other case gives false. An overlong
+   line is drained so its tail cannot answer the next confirmation. */
+static const Value *confirm_tty(Machine *m, const IoRun *run, const Value *prompt) {
+  char line[CONFIRM_LINE];
+  size_t used = 0;
+  ssize_t got = 1;
+  int fd = -1;
+  int yes = 0;
+  if (prompt->kind != VAL_TEXT) {
+    diag_fail(m->diag, "INTERNAL", m->def, "confirm got a value that is not a text");
+    return NULL;
+  }
+  fd = run->env->tty_fd >= 0 ? run->env->tty_fd : open("/dev/tty", O_RDWR | O_NOCTTY);
+  if (fd >= 0 && fs_write_all(fd, prompt->name, (size_t)prompt->nat) == 0) {
+    while (got > 0 && used < CONFIRM_LINE && (used == 0u || line[used - 1u] != '\n')) {
+      got = read(fd, line + used, 1u);
+      used += got > 0 ? 1u : 0u;
+      got = got < 0 && errno == EINTR ? 1 : got;
+    }
+    if (used == CONFIRM_LINE && line[used - 1u] != '\n') {
+      char rest = '\0';
+      while (got > 0 && rest != '\n') {
+        got = read(fd, &rest, 1u);
+        got = got < 0 && errno == EINTR ? 1 : got;
+      }
+    }
+    used -= used > 0u && line[used - 1u] == '\n' ? 1u : 0u;
+    yes = (used == 1u && memcmp(line, "y", 1u) == 0) || (used == 3u && memcmp(line, "yes", 3u) == 0);
+  }
+  if (fd >= 0 && fd != run->env->tty_fd) close(fd);
+  return val_nat(m, yes ? 1u : 0u);
+}
+
+/* getEnv (S9 row 24, O-S9-1 (a)): getenv(3). none when NAME is not set or
+   holds a NUL byte. */
+static const Value *get_env(Machine *m, const Value *arg) {
+  const char *name = NULL;
+  const char *value = NULL;
+  const Value *text = NULL;
+  if (!fs_text(m, arg, &name)) return NULL;
+  value = name == NULL ? NULL : getenv(name);
+  if (value == NULL) return val_make(m, OP_NONE, 0, 0, NULL, NULL, NULL);
+  text = arena_text(m, value, strlen(value));
+  return text == NULL ? NULL : val_make(m, OP_SOME, 0, 1, text, NULL, NULL);
+}
+
 /* The trash name of the base name BASE (LEN bytes) at the try N: BASE,
    then BASE with ` N` before the last extension (Q6 (a)). A dot at the
    start of BASE is not an extension. Gives a malloc'd text. */
@@ -1539,6 +1824,38 @@ static int io_step(Machine *m, const IoNames *n, const IoRun *run, const Value *
   case LAYER_OLLAMA:
     response = ollama_call(m, n, run, field[0], field[1]);
     next = field[2];
+    break;
+  case LAYER_STAT:
+    response = stat_path(m, n, run, field[0]);
+    next = field[1];
+    break;
+  case LAYER_REAL_PATH:
+    response = real_path(m, field[0]);
+    next = field[1];
+    break;
+  case LAYER_NOW:
+    response = now_seconds(m);
+    next = field[0];
+    break;
+  case LAYER_READ_FILE_MAX:
+    response = read_file_max(m, field[0], field[1]);
+    next = field[2];
+    break;
+  case LAYER_MOVE_EXCL:
+    response = move_excl(m, run, field[0], field[1]);
+    next = field[2];
+    break;
+  case LAYER_APPEND_LOG:
+    response = append_log(m, run, field[0]);
+    next = field[1];
+    break;
+  case LAYER_CONFIRM:
+    response = confirm_tty(m, run, field[0]);
+    next = field[1];
+    break;
+  case LAYER_GET_ENV:
+    response = get_env(m, field[0]);
+    next = field[1];
     break;
   case LAYER_OTHER:
     diag_fail(m->diag, "INTERNAL", m->def, "the IO driver found a layer that is not an IO constructor");

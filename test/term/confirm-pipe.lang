@@ -1,0 +1,4 @@
+-- Writes the confirm response (S9). The standard input gives y, but
+-- confirm reads only /dev/tty and the row has none, thus confirm gives
+-- false and writes no prompt to the standard output (M3).
+def main : IO Unit := bind (confirm "ok? ") (fun (b : Bool) => write (textAppend (jsonRender (jbool b)) "\n"))

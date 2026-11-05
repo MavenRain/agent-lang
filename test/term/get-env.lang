@@ -1,0 +1,5 @@
+-- Writes the getEnv response of PATH (S9), set in each run, and that of a
+-- name that is not set. The value of PATH changes, thus the row writes
+-- some for PATH.
+def show : Option Text -> Text := fun (o : Option Text) => option "none" (fun (t : Text) => "some") o
+def main : IO Unit := bind (getEnv "PATH") (fun (a : Option Text) => bind (getEnv "AGENT_LANG_TERM_NOT_SET") (fun (b : Option Text) => write (textAppend (show a) (textAppend "\n" (textAppend (show b) "\n")))))

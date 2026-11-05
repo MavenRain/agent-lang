@@ -1,4 +1,6 @@
-/* Checks that the trash fixture cannot inherit an external trash root. */
+/* Checks that the trash and log fixtures cannot inherit an external HOME
+   or trash root, and that the timeout rows get their
+   AGENT_LANG_OLLAMA_TIMEOUT_MS (S9). */
 #define main terminal_main
 #include "terminal.c"
 #undef main
@@ -13,6 +15,29 @@ static void expect(int ok, const char *name) {
     failures++;
   }
 }
+
+/* 1 when ENV has one entry for KEY ("NAME=") and that entry is KEY then
+   VALUE, or, for VALUE NULL, when ENV has no entry for KEY. */
+static int env_one(char *const *env, const char *key, const char *value) {
+  size_t len = strlen(key);
+  size_t i;
+  int count = 0;
+  int same = 0;
+  if (env == NULL) return 0;
+  for (i = 0; env[i] != NULL; i++) {
+    count += strncmp(env[i], key, len) == 0;
+    same += strncmp(env[i], key, len) == 0 && value != NULL && strcmp(env[i] + len, value) == 0;
+  }
+  return value == NULL ? count == 0 : count == 1 && same == 1;
+}
+
+/* 1 when PATH (no link followed) has the type TYPE and the mode MODE. */
+static int mode_is(const char *path, mode_t type, mode_t mode) {
+  struct stat info;
+  return lstat(path, &info) == 0 && (info.st_mode & S_IFMT) == type && (info.st_mode & 07777) == mode;
+}
+
+#define LOG_HOME "build/fs/term/append-log/home"
 
 int main(void) {
   char parent_home[] = "HOME=/external/home";
@@ -108,6 +133,42 @@ int main(void) {
         && strcmp(argv[1], "--apply") == 0
         && strcmp(argv[2], "") == 0 && strcmp(argv[3], "") == 0,
         "fixture arguments preserve an empty final argument");
+  }
+
+  /* S9 R1 (a): append-log gets HOME under build/fs/term/append-log, never
+     the real HOME. The log HOME/.local/state/fsq/actions.log has one line
+     and mode 0600, and each directory that appendLog makes has mode
+     0700. */
+  {
+    static char text[TEXT_BYTES];
+    char *clean[] = {"/bin/rm", "-rf", "build/term", "build/fs/term", NULL};
+    int ok = run(clean, "/dev/null", "/dev/null", "/dev/null", environ) == 0 && mkdir("build/term", 0755) == 0
+             && (mkdir("build/fs", 0755) == 0 || errno == EEXIST) && mkdir("build/fs/term", 0755) == 0
+             && fs_tree("append-log") && run_fixture("append-log", 0);
+    expect(ok && slurp(LOG_HOME "/.local/state/fsq/actions.log", text, sizeof text) == 4 && memcmp(text, "one\n", 4u) == 0
+               && mode_is(LOG_HOME "/.local/state/fsq/actions.log", S_IFREG, 0600)
+               && mode_is(LOG_HOME "/.local", S_IFDIR, 0700) && mode_is(LOG_HOME "/.local/state", S_IFDIR, 0700)
+               && mode_is(LOG_HOME "/.local/state/fsq", S_IFDIR, 0700),
+        "appendLog writes one line to the log under the local HOME");
+  }
+
+  /* O-S9-4 (a): ollama-timeout gets the mock and
+     AGENT_LANG_OLLAMA_TIMEOUT_MS=200, timeout-bad a value that is not a
+     decimal, and no row keeps the parent value. */
+  {
+    char parent_timeout[] = "AGENT_LANG_OLLAMA_TIMEOUT_MS=5";
+    char *with_timeout[] = {parent_home, parent_keep, parent_timeout, NULL};
+    int ok;
+    environ = with_timeout;
+    mock_port = 4321u;
+    ok = env_one(fixture_env("ollama-timeout"), "AGENT_LANG_OLLAMA_TIMEOUT_MS=", "200")
+         && env_one(fixture_env("ollama-timeout"), "OLLAMA_HOST=", "127.0.0.1:4321")
+         && env_one(fixture_env("timeout-bad"), "AGENT_LANG_OLLAMA_TIMEOUT_MS=", "2s")
+         && env_one(fixture_env("ollama-stream"), "AGENT_LANG_OLLAMA_TIMEOUT_MS=", NULL)
+         && env_one(fixture_env("append-log"), "AGENT_LANG_OLLAMA_TIMEOUT_MS=", NULL);
+    expect(ok, "the timeout rows get AGENT_LANG_OLLAMA_TIMEOUT_MS and no row keeps the parent value");
+    mock_port = 0;
+    environ = saved_env;
   }
 
   /* getcwd still fits PATH_BYTES, but adding the HOME suffix does not. */

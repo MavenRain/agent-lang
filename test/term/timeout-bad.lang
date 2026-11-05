@@ -1,0 +1,4 @@
+-- The runner gives AGENT_LANG_OLLAMA_TIMEOUT_MS=2s (fixture_env), a value
+-- that is not a decimal:  the program stops before main with IO_ENV and
+-- exit 1 (O-S9-4 (a)).
+def main : IO Unit := write "never\n"

@@ -16,7 +16,10 @@ typedef enum { TRASH_MACOS, TRASH_XDG } TrashForm;
    is the test field of Q4: when it is not 0, move takes each rename as
    EXDEV. The console program gives 0. OLLAMA_HOST is the OLLAMA_HOST
    value (NULL: the default endpoint) and OLLAMA_TIMEOUT_MS the read and
-   write timeout of ollama (0: no timeout; S7 Q9 and Q15 (a)). */
+   write timeout of ollama (0: no timeout; S7 Q15 (a), O-S9-4 (a)). TTY_FD
+   is the terminal of confirm (-1: open /dev/tty; a path regression gives
+   one end of a socket pair). LOG_PATH is the file of appendLog (NULL: no
+   HOME). */
 typedef struct {
   uint64_t budget;
   FILE *in;
@@ -28,6 +31,8 @@ typedef struct {
   int force_exdev;
   const char *ollama_host;
   uint32_t ollama_timeout_ms;
+  int tty_fd;
+  const char *log_path;
 } IoEnv;
 
 /* The Ollama endpoint (S7 Q4 (a)): the host (no brackets) and the port.

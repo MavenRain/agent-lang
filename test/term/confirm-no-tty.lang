@@ -1,0 +1,3 @@
+-- Writes the confirm response (S9). The runner starts each row in a new
+-- session, thus the row has no /dev/tty and confirm gives false (M2).
+def main : IO Unit := bind (confirm "ok? ") (fun (b : Bool) => write (textAppend (jsonRender (jbool b)) "\n"))

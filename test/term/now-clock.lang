@@ -1,0 +1,3 @@
+-- Writes true when the now response (S9) is 1700000000 or more (a time in
+-- November 2023). The clock changes at each run.
+def main : IO Unit := bind now (fun (t : Int64) => write (textAppend (jsonRender (jbool (int64Le 1700000000 t))) "\n"))
