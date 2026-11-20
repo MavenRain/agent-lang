@@ -128,9 +128,9 @@ typedef struct {
   size_t len;
 } FsItem;
 
-static const char *const fs_rows[] = {"append-log", "copy-tree", "disk-usage", "find-glob", "list-dir", "make-dir",
-  "move-excl", "move-refuse", "organize-apply", "organize-collide", "organize-empty-arg", "organize-plan", "read-file",
-  "read-file-max", "real-path", "search-text", "stat-file", "trash-home"};
+static const char *const fs_rows[] = {"append-log", "copy-tree", "disk-usage", "find-glob", "find-max", "list-dir",
+  "make-dir", "move-excl", "move-refuse", "organize-apply", "organize-collide", "organize-empty-arg", "organize-plan",
+  "read-file", "read-file-max", "real-path", "search-max", "search-text", "stat-file", "trash-home", "tree-size"};
 
 static const FsItem fs_items[] = {
   {"list-dir", FS_FILE, "b.txt", "b\n", 2},
@@ -161,6 +161,15 @@ static const FsItem fs_items[] = {
   {"read-file-max", FS_FILE, "f.txt", "0123456789", 10},
   {"real-path", FS_DIR, "d", NULL, 0},
   {"stat-file", FS_FILE, "a.txt", "a\n", 2},
+  {"find-max", FS_FILE, "a.c", "a\n", 2},
+  {"find-max", FS_FILE, "b.h", "", 0},
+  {"find-max", FS_DIR, "sub", NULL, 0},
+  {"find-max", FS_FILE, "sub/c.c", "", 0},
+  {"search-max", FS_FILE, "a.txt", "one apple\n", 10},
+  {"search-max", FS_FILE, "b.txt", "apple pie and more\n", 19},
+  {"tree-size", FS_DIR, "d", NULL, 0},
+  {"tree-size", FS_FILE, "d/f.txt", "f\n", 2},
+  {"tree-size", FS_FILE, "g.txt", "g\n", 2},
   {"organize-plan", FS_FILE, "a.txt", "a\n", 2},
   {"organize-plan", FS_FILE, "b.TXT", "b\n", 2},
   {"organize-plan", FS_FILE, "c.md", "c\n", 2},

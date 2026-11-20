@@ -1248,6 +1248,168 @@ static int fs_s9_rows(void) {
   return failed;
 }
 
+/* The S9 chunk A3 rows: 3 for each of findMax, searchMax and treeSize,
+   and 5 for the walk options. The labels with a mutant name are the
+   killer rows of PLAN 10.7. A size, an mtime and a byte count come from
+   lstat at test time (A2 D8). */
+static const FsItem fs_s9w_three[] = {
+  {"x1.txt", FS_FILE, FS_BYTES("1"), NULL, 0},
+  {"x2.txt", FS_FILE, FS_BYTES("2"), NULL, 0},
+  {"x3.txt", FS_FILE, FS_BYTES("3"), NULL, 0},
+};
+static const FsItem fs_s9w_skip[] = {
+  {"keep", FS_DIR, NULL, 0, NULL, 0},
+  {"keep/a.txt", FS_FILE, FS_BYTES("k"), NULL, 0},
+  {"skip", FS_DIR, NULL, 0, NULL, 0},
+  {"skip/a.txt", FS_FILE, FS_BYTES("s"), NULL, 0},
+};
+static const FsItem fs_s9w_depth[] = {
+  {"deep", FS_DIR, NULL, 0, NULL, 0},
+  {"deep/n.txt", FS_FILE, FS_BYTES("d"), NULL, 0},
+  {"n.txt", FS_FILE, FS_BYTES("n"), NULL, 0},
+  {"x.log", FS_FILE, FS_BYTES("l"), NULL, 0},
+};
+static const FsItem fs_s9w_search[] = {
+  {"a.txt", FS_FILE, FS_BYTES("alpha one\n"), NULL, 0},
+  {"big.txt", FS_FILE, FS_BYTES("alpha alpha alpha alpha\n"), NULL, 0},
+};
+#define FS_X5 "xxxxx"
+#define FS_X25 FS_X5 FS_X5 FS_X5 FS_X5 FS_X5
+#define FS_X100 FS_X25 FS_X25 FS_X25 FS_X25
+static const FsItem fs_s9w_long[] = {
+  {"long.txt", FS_FILE, FS_BYTES("alpha" FS_X100 FS_X100 FS_X25 FS_X25 FS_X25 FS_X5 FS_X5 FS_X5 FS_X5 "\n"), NULL, 0},
+};
+static const FsItem fs_s9w_tree[] = {
+  {"d", FS_DIR, NULL, 0, NULL, 0},
+  {"d/g.txt", FS_FILE, FS_BYTES("y"), NULL, 0},
+  {"f.txt", FS_FILE, FS_BYTES("x"), NULL, 0},
+};
+#define FS_OPT(key, value) "(jobj (jfCons \"" key "\" " value " jfNil))"
+#define FS_NUM(digits) "(jnum (inl " digits "))"
+
+/* Appends TEXT to OUT. Gives 0 when OUT is full. */
+static int fs_cat(char *out, size_t cap, const char *text) {
+  size_t used = strlen(out);
+  size_t len = strlen(text);
+  if (used + len >= cap) return 0;
+  memcpy(out + used, text, len + 1u);
+  return 1;
+}
+
+/* Appends the findMax hit {"path", "kind", "size", "mtime"} of PATH (from
+   lstat) to OUT, after a comma when OUT does not end with `[`. */
+static int fs_hit_text(char *out, size_t cap, const char *path, const char *kind) {
+  struct stat st;
+  size_t used = strlen(out);
+  int len = used == 0u || lstat(path, &st) != 0 ? -1
+    : snprintf(out + used, cap - used, "%s{\"path\":\"%s\",\"kind\":\"%s\",\"size\":%lld,\"mtime\":%lld}",
+               out[used - 1u] == '[' ? "" : ",", path, kind, (long long)st.st_size, (long long)st.st_mtime);
+  return len >= 0 && (size_t)len < cap - used;
+}
+
+/* st_blocks times 512 of PATH from lstat (0 when lstat fails). */
+static unsigned long long fs_blocks(const char *path) {
+  struct stat st;
+  return lstat(path, &st) == 0 ? (unsigned long long)st.st_blocks * 512u : 0u;
+}
+
+/* A walk row with CALL and OUT made at test time. OK 0: no lstat, or a
+   text is too long. */
+static int fs_walk_case(const char *label, int ok, const char *call, const char *out) {
+  if (!ok) {
+    cases_run++;
+    fprintf(stderr, "FAIL fs row: %s: no lstat, or a text is too long\n", label);
+    return 0;
+  }
+  return fs_case(label, call, 0, out);
+}
+
+static int fs_s9a3_rows(void) {
+  char cwd[512];
+  char root[768];
+  char path[1024];
+  char call[1024];
+  char out[2048];
+  unsigned long long dir_bytes = 0;
+  unsigned long long root_bytes = 0;
+  int failed = 0;
+  int ok = getcwd(cwd, sizeof cwd) != NULL;
+  failed += !fs_tree(FS_W("s9w-three"), fs_s9w_three, FS_COUNT(fs_s9w_three));
+  out[0] = '\0';
+  failed += !fs_walk_case("findMax maxHits 2 of 3 M12", fs_cat(out, sizeof out, "{\"hits\":[")
+    && fs_hit_text(out, sizeof out, FS_W("s9w-three") "/x1.txt", "file") && fs_hit_text(out, sizeof out, FS_W("s9w-three") "/x2.txt", "file")
+    && fs_cat(out, sizeof out, "],\"files\":3,\"cut\":true}"),
+    "findMax \"" FS_W("s9w-three") "\" \"*.txt\" " FS_OPT("maxHits", FS_NUM("2")), out);
+  failed += !fs_tree(FS_W("s9w-skip"), fs_s9w_skip, FS_COUNT(fs_s9w_skip));
+  ok = ok && snprintf(root, sizeof root, "%s/" FS_W("s9w-skip"), cwd) < (int)sizeof root
+    && snprintf(path, sizeof path, "%s/keep/a.txt", root) < (int)sizeof path
+    && snprintf(call, sizeof call, "findMax \"%s\" \"a.txt\" " FS_OPT("skipPaths", "(jarr (jlCons (jstr \"%s/skip\") jlNil))"), root, root)
+      < (int)sizeof call;
+  out[0] = '\0';
+  failed += !fs_walk_case("findMax hit in a skipped folder M13", ok && fs_cat(out, sizeof out, "{\"hits\":[")
+    && fs_hit_text(out, sizeof out, path, "file") && fs_cat(out, sizeof out, "],\"files\":3,\"cut\":false}"), call, out);
+  ok = snprintf(call, sizeof call, "findMax \"" FS_W("s9w-skip") "\" \"none\" "
+    FS_OPT("skipPaths", "(jarr (jlCons (jstr \"%s/skip\") jlNil))"), root) < (int)sizeof call;
+  failed += !fs_walk_case("findMax absolute skipPaths with a relative root", ok, call,
+    "{\"hits\":[],\"files\":3,\"cut\":false}");
+  ok = snprintf(call, sizeof call, "findMax \"%s/\" \"none\" "
+    FS_OPT("skipPaths", "(jarr (jlCons (jstr \"%s/skip\") jlNil))"), root, root) < (int)sizeof call;
+  failed += !fs_walk_case("findMax skipPaths with a trailing root slash", ok, call,
+    "{\"hits\":[],\"files\":3,\"cut\":false}");
+  ok = snprintf(call, sizeof call, "searchMax \"" FS_W("s9w-skip") "\" \"s\" "
+    FS_OPT("skipPaths", "(jarr (jlCons (jstr \"%s/skip\") jlNil))"), root) < (int)sizeof call;
+  failed += !fs_walk_case("searchMax absolute skipPaths with a relative root", ok, call,
+    "{\"hits\":[],\"files\":3,\"skipped\":0,\"cut\":false}");
+  root_bytes = fs_blocks(FS_W("s9w-skip")) + fs_blocks(FS_W("s9w-skip") "/keep")
+    + fs_blocks(FS_W("s9w-skip") "/keep/a.txt") + fs_blocks(FS_W("s9w-skip") "/skip");
+  ok = snprintf(call, sizeof call, "treeSize \"" FS_W("s9w-skip") "\" "
+    "(jobj (jfCons \"skipPaths\" (jarr (jlCons (jstr \"%s/skip\") jlNil))"
+    " (jfCons \"maxDepth\" " FS_NUM("0") " jfNil)))", root) < (int)sizeof call;
+  failed += !fs_walk_case("treeSize absolute skipPaths with a relative root", ok && snprintf(out, sizeof out,
+    "{\"dirs\":[{\"path\":\"" FS_W("s9w-skip") "\",\"bytes\":%llu,\"files\":3}],\"files\":3,\"cut\":false}",
+    root_bytes) < (int)sizeof out, call, out);
+  failed += !fs_case("findMax maxFiles 1 of 3 cut", "findMax \"" FS_W("s9w-three") "\" \"none\" " FS_OPT("maxFiles", FS_NUM("1")), 0,
+    "{\"hits\":[],\"files\":1,\"cut\":true}");
+  failed += !fs_tree(FS_W("s9w-search"), fs_s9w_search, FS_COUNT(fs_s9w_search));
+  failed += !fs_case("searchMax maxFileBytes skips a file", "searchMax \"" FS_W("s9w-search") "\" \"alpha\" " FS_OPT("maxFileBytes", FS_NUM("16")), 0,
+    "{\"hits\":[{\"path\":\"" FS_W("s9w-search") "/a.txt\",\"line\":1,\"text\":\"alpha one\"}],\"files\":2,\"skipped\":1,\"cut\":false}");
+  failed += !fs_case("searchMax maxHits 1 of 5", "searchMax \"" FS_W("s9w-search") "\" \"alpha\" " FS_OPT("maxHits", FS_NUM("1")), 0,
+    "{\"hits\":[{\"path\":\"" FS_W("s9w-search") "/a.txt\",\"line\":1,\"text\":\"alpha one\"}],\"files\":2,\"skipped\":0,\"cut\":true}");
+  failed += !fs_tree(FS_W("s9w-long"), fs_s9w_long, FS_COUNT(fs_s9w_long));
+  failed += !fs_case("searchMax hit text stops at 240 bytes", "searchMax \"" FS_W("s9w-long") "/long.txt\" \"alpha\" (jobj jfNil)", 0,
+    "{\"hits\":[{\"path\":\"" FS_W("s9w-long") "/long.txt\",\"line\":1,\"text\":\"alpha" FS_X100 FS_X100 FS_X25 FS_X5 FS_X5 "\"}],"
+    "\"files\":1,\"skipped\":0,\"cut\":false}");
+  failed += !fs_case("searchMax regular root respects maxFiles zero", "searchMax \"" FS_W("s9w-long") "/long.txt\" \"alpha\" " FS_OPT("maxFiles", FS_NUM("0")), 0,
+    "{\"hits\":[],\"files\":0,\"skipped\":0,\"cut\":true}");
+  failed += !fs_tree(FS_W("s9w-tree"), fs_s9w_tree, FS_COUNT(fs_s9w_tree));
+  dir_bytes = fs_blocks(FS_W("s9w-tree") "/d") + fs_blocks(FS_W("s9w-tree") "/d/g.txt");
+  root_bytes = fs_blocks(FS_W("s9w-tree")) + fs_blocks(FS_W("s9w-tree") "/f.txt") + dir_bytes;
+  failed += !fs_walk_case("treeSize root and one folder", snprintf(out, sizeof out,
+    "{\"dirs\":[{\"path\":\"" FS_W("s9w-tree") "\",\"bytes\":%llu,\"files\":3},{\"path\":\"" FS_W("s9w-tree") "/d\",\"bytes\":%llu,\"files\":1}],"
+    "\"files\":3,\"cut\":false}", root_bytes, dir_bytes) < (int)sizeof out, "treeSize \"" FS_W("s9w-tree") "\" (jobj jfNil)", out);
+  failed += !fs_walk_case("treeSize maxHits 1 of 2 cut", snprintf(out, sizeof out,
+    "{\"dirs\":[{\"path\":\"" FS_W("s9w-tree") "\",\"bytes\":%llu,\"files\":3}],\"files\":3,\"cut\":true}", root_bytes) < (int)sizeof out,
+    "treeSize \"" FS_W("s9w-tree") "\" " FS_OPT("maxHits", FS_NUM("1")), out);
+  failed += !fs_case("treeSize missing root", "treeSize \"" FS_W("s9w-tree") "/none\" (jobj jfNil)", 0,
+    "inl treeSize: " FS_W("s9w-tree") "/none: No such file or directory");
+  failed += !fs_case("walk options unknown key", "findMax \"" FS_W("s9w-three") "\" \"*\" " FS_OPT("maxDeep", FS_NUM("1")), 0,
+    "inl findMax: " FS_W("s9w-three") ": the walk option maxDeep is not known");
+  failed += !fs_case("walk options maxHits above the ceiling", "findMax \"" FS_W("s9w-three") "\" \"*\" " FS_OPT("maxHits", FS_NUM("1001")), 0,
+    "inl findMax: " FS_W("s9w-three") ": the walk option maxHits is above 1000");
+  failed += !fs_case("walk options minSize is not a searchMax key", "searchMax \"" FS_W("s9w-three") "\" \"x\" " FS_OPT("minSize", FS_NUM("0")), 0,
+    "inl searchMax: " FS_W("s9w-three") ": the walk option minSize is not known");
+  failed += !fs_case("walk options skipPaths not absolute", "treeSize \"" FS_W("s9w-three") "\" " FS_OPT("skipPaths", "(jarr (jlCons (jstr \"rel\") jlNil))"), 0,
+    "inl treeSize: " FS_W("s9w-three") ": the walk option skipPaths is not a list of absolute paths");
+  failed += !fs_tree(FS_W("s9w-depth"), fs_s9w_depth, FS_COUNT(fs_s9w_depth));
+  out[0] = '\0';
+  failed += !fs_walk_case("walk options maxDepth 1 and skipNames", fs_cat(out, sizeof out, "{\"hits\":[")
+    && fs_hit_text(out, sizeof out, FS_W("s9w-depth") "/deep", "dir") && fs_hit_text(out, sizeof out, FS_W("s9w-depth") "/n.txt", "file")
+    && fs_cat(out, sizeof out, "],\"files\":2,\"cut\":false}"),
+    "findMax \"" FS_W("s9w-depth") "\" \"*\" (jobj (jfCons \"maxDepth\" " FS_NUM("1")
+    " (jfCons \"skipNames\" (jarr (jlCons (jstr \"*.log\") jlNil)) jfNil)))", out);
+  return failed;
+}
+
 static int big_fold_fuel(void) {
   Arena arena;
   Machine m;
@@ -2276,6 +2438,7 @@ int main(void) {
     failed += fs_read_rows();
     failed += fs_write_rows();
     failed += fs_s9_rows();
+    failed += fs_s9a3_rows();
     failed += ollama_response_rows();
     failed += ollama_rows();
   }

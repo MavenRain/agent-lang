@@ -1,0 +1,4 @@
+-- Writes the searchMax response of its own tree for apple with
+-- maxFileBytes 16 (S9). b.txt has 19 bytes, thus the walk does not read it
+-- and it counts in skipped.
+def main : IO Unit := bind (searchMax "build/fs/term/search-max" "apple" (jobj (jfCons "maxFileBytes" (jnum (inl 16)) jfNil))) (fun (r : Sum Text Json) => write (textAppend (either (fun (e : Text) => textAppend "inl " e) (fun (j : Json) => jsonRender j) r) "\n"))

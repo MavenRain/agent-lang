@@ -1,0 +1,8 @@
+-- Writes the findMax response of its own tree for the glob *.c with
+-- maxDepth 1 (S9). sub/c.c is below the depth bound, and cut stays false.
+-- The mtime changes at each run, thus the row writes host for it (A2 D10).
+def mask : Text -> Json -> Json :=
+  fun (k : Text) (j : Json) => fold Json JsonList JsonFields jnull (fun (b : Bool) => jbool b) (fun (n : Sum Int64 Text) => jnum n)
+    (fun (t : Text) => jstr t) (fun (l : JsonList) => jarr l) (fun (f : JsonFields) => jobj f) jlNil (fun (h : Json) (t : JsonList) => jlCons h t)
+    jfNil (fun (key : Text) (v : Json) (t : JsonFields) => jfCons key (boolIf Json (textEq key k) (jstr "host") v) t) j
+def main : IO Unit := bind (findMax "build/fs/term/find-max" "*.c" (jobj (jfCons "maxDepth" (jnum (inl 1)) jfNil))) (fun (r : Sum Text Json) => write (textAppend (either (fun (e : Text) => textAppend "inl " e) (fun (j : Json) => jsonRender (mask "mtime" j)) r) "\n"))

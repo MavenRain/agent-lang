@@ -54,6 +54,10 @@ typedef struct {
   uint32_t append_log;
   uint32_t confirm;
   uint32_t get_env;
+  uint32_t find_max;
+  uint32_t search_max;
+  uint32_t tree_size;
+  uint32_t jbool;
   uint32_t jnum;
   uint32_t jstr;
   uint32_t jarr;
@@ -65,12 +69,12 @@ typedef struct {
 } IoNames;
 
 /* The object keys, in the PLAN 6.2 order of each object (kickoff 1.3). */
-typedef enum { KEY_NAME, KEY_KIND, KEY_PATH, KEY_LINE, KEY_TEXT, KEY_TOTAL, KEY_FREE, KEY_AVAILABLE, KEY_SIZE, KEY_MTIME, KEY_COUNT } Key;
+typedef enum { KEY_NAME, KEY_KIND, KEY_PATH, KEY_LINE, KEY_TEXT, KEY_TOTAL, KEY_FREE, KEY_AVAILABLE, KEY_SIZE, KEY_MTIME, KEY_HITS, KEY_FILES, KEY_CUT, KEY_SKIPPED, KEY_DIRS, KEY_BYTES, KEY_COUNT } Key;
 
 /* The listDir kinds (S6 Q16 (a)), from lstat. */
 typedef enum { KIND_FILE, KIND_DIR, KIND_LINK, KIND_OTHER, KIND_COUNT } Kind;
 
-static const char *const key_names[KEY_COUNT] = {"name", "kind", "path", "line", "text", "total", "free", "available", "size", "mtime"};
+static const char *const key_names[KEY_COUNT] = {"name", "kind", "path", "line", "text", "total", "free", "available", "size", "mtime", "hits", "files", "cut", "skipped", "dirs", "bytes"};
 static const char *const kind_names[KIND_COUNT] = {"file", "dir", "link", "other"};
 
 /* The environment and the values that each response shares: one key
@@ -103,6 +107,9 @@ typedef enum {
   LAYER_REAL_PATH,
   LAYER_NOW,
   LAYER_READ_FILE_MAX,
+  LAYER_FIND_MAX,
+  LAYER_SEARCH_MAX,
+  LAYER_TREE_SIZE,
   LAYER_MOVE_EXCL,
   LAYER_APPEND_LOG,
   LAYER_CONFIRM,
@@ -166,8 +173,10 @@ static int io_names(const Machine *m, IoNames *n) {
     && find_ctor(m, layer, "nowOp", 1u, &n->now) && find_ctor(m, layer, "readFileMaxOp", 3u, &n->read_file_max)
     && find_ctor(m, layer, "moveExclOp", 3u, &n->move_excl) && find_ctor(m, layer, "appendLogOp", 2u, &n->append_log)
     && find_ctor(m, layer, "confirmOp", 2u, &n->confirm) && find_ctor(m, layer, "getEnvOp", 2u, &n->get_env)
+    && find_ctor(m, layer, "findMaxOp", 4u, &n->find_max) && find_ctor(m, layer, "searchMaxOp", 4u, &n->search_max)
+    && find_ctor(m, layer, "treeSizeOp", 3u, &n->tree_size)
     && find_family(m, "Json", &json) && find_family(m, "JsonList", &list) && find_family(m, "JsonFields", &fields)
-    && find_ctor(m, json, "jnum", 1u, &n->jnum) && find_ctor(m, json, "jstr", 1u, &n->jstr)
+    && find_ctor(m, json, "jbool", 1u, &n->jbool) && find_ctor(m, json, "jnum", 1u, &n->jnum) && find_ctor(m, json, "jstr", 1u, &n->jstr)
     && find_ctor(m, json, "jarr", 1u, &n->jarr) && find_ctor(m, json, "jobj", 1u, &n->jobj)
     && find_ctor(m, list, "jlNil", 0u, &n->jl_nil) && find_ctor(m, list, "jlCons", 2u, &n->jl_cons)
     && find_ctor(m, fields, "jfNil", 0u, &n->jf_nil) && find_ctor(m, fields, "jfCons", 3u, &n->jf_cons);
@@ -195,6 +204,9 @@ static Layer layer_of(const IoNames *n, const Value *layer) {
   if (layer->inst == n->real_path) return LAYER_REAL_PATH;
   if (layer->inst == n->now) return LAYER_NOW;
   if (layer->inst == n->read_file_max) return LAYER_READ_FILE_MAX;
+  if (layer->inst == n->find_max) return LAYER_FIND_MAX;
+  if (layer->inst == n->search_max) return LAYER_SEARCH_MAX;
+  if (layer->inst == n->tree_size) return LAYER_TREE_SIZE;
   if (layer->inst == n->move_excl) return LAYER_MOVE_EXCL;
   if (layer->inst == n->append_log) return LAYER_APPEND_LOG;
   if (layer->inst == n->confirm) return LAYER_CONFIRM;
@@ -1216,6 +1228,477 @@ static const Value *get_env(Machine *m, const Value *arg) {
   return text == NULL ? NULL : val_make(m, OP_SOME, 0, 1, text, NULL, NULL);
 }
 
+/* The walk options of findMax, searchMax and treeSize (PLAN 10.4): one
+   JSON object, and a missing key takes its default. The defaults and the
+   ceilings are O-S9-3 (a). minSize and minMtime are findMax keys only. */
+typedef enum { OPT_MAX_DEPTH, OPT_MAX_HITS, OPT_MAX_FILES, OPT_MAX_FILE_BYTES, OPT_MIN_SIZE, OPT_MIN_MTIME, OPT_SKIP_PATHS, OPT_SKIP_NAMES, OPT_COUNT } Opt;
+
+static const char *const opt_names[OPT_COUNT] = {"maxDepth", "maxHits", "maxFiles", "maxFileBytes", "minSize", "minMtime", "skipPaths", "skipNames"};
+static const int64_t opt_defaults[OPT_SKIP_PATHS] = {8, 50, 20000, 1048576, 0, 0};
+static const int64_t opt_ceilings[OPT_SKIP_PATHS] = {64, 1000, 200000, 16777216, INT64_MAX, INT64_MAX};
+
+/* The number options, and the texts of skipPaths (0) and skipNames (1). */
+typedef struct {
+  int64_t num[OPT_SKIP_PATHS];
+  const char **items[2];
+  size_t count[2];
+} WalkOpts;
+
+/* The option of the Text KEY, or OPT_COUNT when KEY is not an option of
+   the operation (MIN: minSize and minMtime are options). */
+static Opt walk_opt(const Value *key, int min) {
+  int i = 0;
+  while (i < OPT_COUNT && !(key->kind == VAL_TEXT && key->nat == strlen(opt_names[i]) && memcmp(key->name, opt_names[i], (size_t)key->nat) == 0)) i++;
+  return i == OPT_MIN_SIZE || i == OPT_MIN_MTIME ? (min ? (Opt)i : OPT_COUNT) : (Opt)i;
+}
+
+/* Reads the number option K from V into O, or writes the detail of a bad
+   value into DETAIL. */
+static void walk_num(const IoNames *n, Opt k, const Value *v, WalkOpts *o, char *detail, size_t cap) {
+  const Value *sum = val_is(v, OP_CTOR) && v->inst == n->jnum ? v->args[0] : NULL;
+  const Value *num = sum != NULL && val_is(sum, OP_INL) ? sum->args[0] : NULL;
+  char above[40];
+  const char *bad = NULL;
+  snprintf(above, sizeof above, "is above %lld", (long long)opt_ceilings[k]);
+  bad = num == NULL || num->kind != VAL_INT64 ? "is not an integer" : num->i64 < 0 ? "is negative" : num->i64 > opt_ceilings[k] ? above : NULL;
+  if (bad != NULL)
+    snprintf(detail, cap, "the walk option %s %s", opt_names[k], bad);
+  else
+    o->num[k] = num->i64;
+}
+
+/* Reads the list option K (skipPaths or skipNames) from V into O: each
+   item is a text with no NUL byte, and each skipPaths item starts with
+   `/`. Writes the detail of a bad value into DETAIL. Gives 0 after an
+   OOM diagnostic. */
+static int walk_list(Machine *m, const IoNames *n, Opt k, const Value *v, WalkOpts *o, char *detail, size_t cap) {
+  const Value *l = val_is(v, OP_CTOR) && v->inst == n->jarr ? v->args[0] : NULL;
+  const Value *c = l;
+  int at = k == OPT_SKIP_NAMES;
+  const char *want = at ? "texts" : "absolute paths";
+  size_t count = 0;
+  const char **items = NULL;
+  for (; c != NULL && val_is(c, OP_CTOR) && c->inst == n->jl_cons; c = c->args[1]) count++;
+  items = count == 0u ? NULL : arena_alloc(m->arena, count * sizeof *items);
+  if (count > 0u && items == NULL) return diag_fail(m->diag, "OOM", m->def, "no memory for %zu walk option texts", count);
+  o->items[at] = items;
+  o->count[at] = 0u;
+  if (l == NULL) snprintf(detail, cap, "the walk option %s is not a list of %s", opt_names[k], want);
+  for (c = l; c != NULL && detail[0] == '\0' && o->count[at] < count; c = c->args[1]) {
+    const Value *s = c->args[0];
+    const char *text = NULL;
+    if (val_is(s, OP_CTOR) && s->inst == n->jstr && !fs_text(m, s->args[0], &text)) return 0;
+    if (text != NULL && (at || text[0] == '/')) {
+      char *resolved = at ? NULL : realpath(text, NULL);
+      const char *item = resolved == NULL ? text : arena_strndup(m->arena, resolved, strlen(resolved));
+      free(resolved);
+      if (item == NULL) return diag_fail(m->diag, "OOM", m->def, "no memory for a walk option path");
+      items[o->count[at]++] = item;
+    } else
+      snprintf(detail, cap, "the walk option %s is not a list of %s", opt_names[k], want);
+  }
+  return 1;
+}
+
+/* Reads the walk options V of OP at ROOT into O. Gives 1, or 0 with *FAIL
+   the inl response (NULL after an OOM diagnostic). MIN: minSize and
+   minMtime are options. A key that is given twice gives inl. */
+static int walk_opts(Machine *m, const IoNames *n, const char *op, const char *root, const Value *v, int min, WalkOpts *o, const Value **fail) {
+  const Value *f = val_is(v, OP_CTOR) && v->inst == n->jobj ? v->args[0] : NULL;
+  char detail[160];
+  unsigned seen = 0u;
+  int ok = 1;
+  memcpy(o->num, opt_defaults, sizeof o->num);
+  o->items[0] = o->items[1] = NULL;
+  o->count[0] = o->count[1] = 0u;
+  detail[0] = '\0';
+  if (f == NULL) snprintf(detail, sizeof detail, "the walk options are not an object");
+  for (; ok && detail[0] == '\0' && f != NULL && val_is(f, OP_CTOR) && f->inst == n->jf_cons; f = f->args[2]) {
+    const Value *key = f->args[0];
+    Opt k = walk_opt(key, min);
+    int twice = k != OPT_COUNT && ((seen >> k) & 1u) != 0u;
+    int len = key->kind == VAL_TEXT && key->nat < 64u ? (int)key->nat : 64;
+    if (k == OPT_COUNT || twice)
+      snprintf(detail, sizeof detail, "the walk option %.*s is %s", len, key->kind == VAL_TEXT ? key->name : "", twice ? "given twice" : "not known");
+    if (detail[0] == '\0' && k < OPT_SKIP_PATHS) walk_num(n, k, f->args[1], o, detail, sizeof detail);
+    if (detail[0] == '\0' && k >= OPT_SKIP_PATHS && k < OPT_COUNT) ok = walk_list(m, n, k, f->args[1], o, detail, sizeof detail);
+    seen |= k != OPT_COUNT ? 1u << k : 0u;
+  }
+  *fail = ok && detail[0] != '\0' ? fs_fail(m, op, root, detail) : NULL;
+  return ok && detail[0] == '\0';
+}
+
+/* An entry of a capped walk: the path (malloc'd), the offset of its base
+   name, its kind and level (1: an entry of the root), its lstat size and
+   mtime, and for treeSize the bytes (st_blocks times 512, itself in, as
+   du) and the count of the entries under it. */
+typedef struct {
+  char *path;
+  size_t base;
+  Kind kind;
+  uint64_t level;
+  int64_t size;
+  int64_t mtime;
+  uint64_t bytes;
+  uint64_t files;
+} WalkItem;
+
+/* A capped walk: the items, the count of the entries that it looked at,
+   CUT when maxFiles stopped it, and the first error (as FsList). SIZES:
+   treeSize (each level is entered, only on the device DEV of the root). */
+typedef struct {
+  const WalkOpts *o;
+  WalkItem *items;
+  size_t count;
+  size_t cap;
+  uint64_t files;
+  int cut;
+  int sizes;
+  dev_t dev;
+  char *failed;
+  int error;
+} Walk;
+
+/* A treeSize folder of the result. */
+typedef struct {
+  const char *path;
+  uint64_t bytes;
+  uint64_t files;
+} WalkDir;
+
+static void walk_free(Walk *w) {
+  for (size_t i = 0; i < w->count; i++) free(w->items[i].path);
+  free(w->items);
+  free(w->failed);
+}
+
+/* Records the first error, errno ERROR at PATH. Gives 0. */
+static int walk_error(Walk *w, const char *path, int error) {
+  if (w->error == 0) {
+    w->failed = strdup(path);
+    w->error = error;
+  }
+  return 0;
+}
+
+/* 1 when a skipNames glob matches the base name NAME (fnmatch flags 0). */
+static int walk_name_skipped(const WalkOpts *o, const char *name) {
+  size_t i = 0;
+  while (i < o->count[1] && fnmatch(o->items[1][i], name, 0) != 0) i++;
+  return i < o->count[1];
+}
+
+/* 1 when PATH names a skipPaths folder. Resolve both spellings so that
+   relative roots, trailing slashes and aliases use the same comparison.
+   Keep literal matching when realpath cannot resolve the path. */
+static int walk_path_skipped(const WalkOpts *o, const char *path) {
+  char *resolved = o->count[0] == 0u ? NULL : realpath(path, NULL);
+  const char *full = resolved == NULL ? path : resolved;
+  size_t len = strlen(full);
+  int skipped = 0;
+  for (size_t i = 0; !skipped && i < o->count[0]; i++) {
+    size_t s = strlen(o->items[0][i]);
+    while (s > 1u && o->items[0][i][s - 1u] == '/') s--;
+    skipped = s == len && memcmp(o->items[0][i], full, s) == 0;
+  }
+  free(resolved);
+  return skipped;
+}
+
+/* 1 when COUNT hits are more than maxHits: then cut is true. */
+static int walk_cap(size_t count, const WalkOpts *o) {
+  return count > (size_t)o->num[OPT_MAX_HITS];
+}
+
+static int walk_dir(Walk *w, const char *dir, uint64_t level, uint64_t *bytes, uint64_t *files);
+
+/* Adds DIR/NAME at LEVEL to W from lstat (S6 Q11 (a): no link is
+   followed). A skipNames match is not listed. A directory is entered when
+   it is not a skipPaths folder and LEVEL is less than maxDepth (treeSize:
+   each level, on the device of the root). Adds the bytes and the entries
+   to *BYTES and *FILES. Gives 0 at an error or at the maxFiles cut. */
+static int walk_entry(Walk *w, const char *dir, const char *name, uint64_t level, uint64_t *bytes, uint64_t *files) {
+  size_t a = strlen(dir);
+  size_t b = strlen(name);
+  size_t at = w->count;
+  char *path = NULL;
+  struct stat st;
+  uint64_t sub_bytes = 0;
+  uint64_t sub_files = 0;
+  int same = 1;
+  int ok = 1;
+  if (walk_name_skipped(w->o, name)) return 1;
+  w->cut = w->files == (uint64_t)w->o->num[OPT_MAX_FILES];
+  if (w->cut) return 0;
+  path = malloc(a + b + 2u);
+  if (path == NULL) return walk_error(w, dir, ENOMEM);
+  memcpy(path, dir, a);
+  path[a] = '/';
+  memcpy(path + a + 1u, name, b + 1u);
+  if (lstat(path, &st) != 0) {
+    walk_error(w, path, errno);
+    free(path);
+    return 0;
+  }
+  if (w->count == w->cap) {
+    size_t cap = w->cap == 0u ? 64u : w->cap * 2u;
+    WalkItem *items = cap < w->cap ? NULL : realloc(w->items, cap * sizeof *items);
+    if (items == NULL) {
+      walk_error(w, path, ENOMEM);
+      free(path);
+      return 0;
+    }
+    w->items = items;
+    w->cap = cap;
+  }
+  w->items[at].path = path;
+  w->items[at].base = a + 1u;
+  w->items[at].kind = kind_of(st.st_mode);
+  w->items[at].level = level;
+  w->items[at].size = (int64_t)st.st_size;
+  w->items[at].mtime = (int64_t)st.st_mtime;
+  w->count++;
+  w->files++;
+  same = !w->sizes || st.st_dev == w->dev;
+  sub_bytes = same ? (uint64_t)st.st_blocks * 512u : 0u;
+  if (S_ISDIR(st.st_mode) && same && !walk_path_skipped(w->o, path) && (w->sizes || level < (uint64_t)w->o->num[OPT_MAX_DEPTH]))
+    ok = walk_dir(w, path, level, &sub_bytes, &sub_files);
+  w->items[at].bytes = sub_bytes;
+  w->items[at].files = sub_files;
+  *bytes += sub_bytes;
+  *files += sub_files + 1u;
+  return ok;
+}
+
+/* Adds each entry of the directory DIR at LEVEL, without . and .., to W
+   at LEVEL + 1. */
+static int walk_dir(Walk *w, const char *dir, uint64_t level, uint64_t *bytes, uint64_t *files) {
+  DIR *d = opendir(dir);
+  struct dirent *e = NULL;
+  int ok = 1;
+  if (d == NULL) return walk_error(w, dir, errno);
+  while (ok && (errno = 0, e = readdir(d)) != NULL)
+    if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) ok = walk_entry(w, dir, e->d_name, level + 1u, bytes, files);
+  if (ok && errno != 0) ok = walk_error(w, dir, errno);
+  closedir(d);
+  return ok;
+}
+
+/* Byte order of the paths (S6 Q10 (a)). */
+static int walk_order(const void *a, const void *b) {
+  return strcmp(((const WalkItem *)a)->path, ((const WalkItem *)b)->path);
+}
+
+/* The largest bytes first, then byte order of the paths. */
+static int walk_size_order(const void *a, const void *b) {
+  const WalkDir *x = a;
+  const WalkDir *y = b;
+  return x->bytes != y->bytes ? (x->bytes < y->bytes ? 1 : -1) : strcmp(x->path, y->path);
+}
+
+/* Walks ROOT for OP into W, the items sorted by path. As find, a root that
+   is not a directory gives ENOTDIR. A skipPaths root is not entered.
+   *BYTES and *FILES get the totals of the root, its own bytes in. Gives
+   NULL when the walk is good or cut, else the inl response (NULL after an
+   OOM diagnostic: then *FAILED is 1). */
+static const Value *walk_scan(Machine *m, const char *op, const char *root, Walk *w, uint64_t *bytes, uint64_t *files, int *failed) {
+  struct stat st;
+  int error = fs_root_stat(root, &st);
+  *failed = 0;
+  error = error == 0 && !S_ISDIR(st.st_mode) ? ENOTDIR : error;
+  w->dev = error == 0 ? st.st_dev : 0;
+  *bytes = error == 0 ? (uint64_t)st.st_blocks * 512u : 0u;
+  *files = 0u;
+  if (error == 0 && !walk_path_skipped(w->o, root) && (w->sizes || w->o->num[OPT_MAX_DEPTH] > 0) && !walk_dir(w, root, 0u, bytes, files))
+    error = w->error;
+  if (error == 0) {
+    if (w->count > 1u) qsort(w->items, w->count, sizeof *w->items, walk_order);
+    return NULL;
+  }
+  *failed = 1;
+  return fs_fail(m, op, w->failed != NULL ? w->failed : root, strerror(error));
+}
+
+/* 1 when the item E is a findMax hit: GLOB matches its base name (as
+   find), and its size and mtime are at least minSize and minMtime. */
+static int walk_hit(const WalkItem *e, const char *glob, const WalkOpts *o) {
+  return fnmatch(glob, e->path + e->base, 0) == 0 && e->size >= o->num[OPT_MIN_SIZE] && e->mtime >= o->num[OPT_MIN_MTIME];
+}
+
+/* inr {KEY: [LIST], "files": N, "skipped": SKIPPED (WITH_SKIPPED only),
+   "cut": B}. */
+static const Value *walk_value(Machine *m, const IoNames *n, const IoRun *run, Key key, const Value *list, const Walk *w, int with_skipped, uint64_t skipped) {
+  const Value *cut = json_wrap(m, n->jbool, val_nat(m, w->cut ? 1u : 0u));
+  const Value *fields = json_field(m, n, run->key[KEY_CUT], cut, run->jf_nil);
+  fields = with_skipped ? json_field(m, n, run->key[KEY_SKIPPED], json_num(m, n, skipped), fields) : fields;
+  fields = json_field(m, n, run->key[KEY_FILES], json_num(m, n, w->files), fields);
+  fields = json_field(m, n, run->key[key], json_wrap(m, n->jarr, list), fields);
+  return fs_ok(m, json_wrap(m, n->jobj, fields));
+}
+
+/* findMax (S9 row 18, O-S9-2 (a), O-S9-3 (a)): the find walk with the walk
+   options. Each hit is {"path", "kind", "size", "mtime"} from lstat, in
+   byte order. After maxHits hits, cut is true. */
+static const Value *find_max(Machine *m, const IoNames *n, const IoRun *run, const Value *root_arg, const Value *glob_arg, const Value *opt_arg) {
+  const char *root = NULL;
+  const char *glob = NULL;
+  const Value *response = NULL;
+  const Value *list = run->jl_nil;
+  WalkOpts o;
+  Walk w = {&o, NULL, 0u, 0u, 0u, 0, 0, 0, NULL, 0};
+  uint64_t bytes = 0;
+  uint64_t files = 0;
+  size_t kept = 0;
+  size_t end = 0;
+  int full = 0;
+  int failed = 0;
+  if (!fs_text(m, root_arg, &root) || !fs_text(m, glob_arg, &glob)) return NULL;
+  if (root == NULL) return fs_fail(m, "findMax", NULL, "the path holds a NUL byte");
+  if (glob == NULL) return fs_fail(m, "findMax", root, "the glob holds a NUL byte");
+  if (!walk_opts(m, n, "findMax", root, opt_arg, 1, &o, &response)) return response;
+  response = walk_scan(m, "findMax", root, &w, &bytes, &files, &failed);
+  for (size_t i = 0; !failed && !full && i < w.count; i++)
+    if (walk_hit(&w.items[i], glob, &o)) {
+      kept++;
+      full = walk_cap(kept, &o);
+      end = full ? end : i + 1u;
+    }
+  w.cut = w.cut || full;
+  for (size_t i = end; !failed && i > 0u && list != NULL; i--) {
+    const WalkItem *e = &w.items[i - 1u];
+    const Value *fields = NULL;
+    if (walk_hit(e, glob, &o)) {
+      fields = json_field(m, n, run->key[KEY_MTIME], json_int(m, n, e->mtime), run->jf_nil);
+      fields = json_field(m, n, run->key[KEY_SIZE], json_num(m, n, (uint64_t)e->size), fields);
+      fields = json_field(m, n, run->key[KEY_KIND], run->kind[e->kind], fields);
+      fields = json_field(m, n, run->key[KEY_PATH], json_str(m, n, arena_text(m, e->path, strlen(e->path))), fields);
+      list = json_cons(m, n, json_wrap(m, n->jobj, fields), list);
+    }
+  }
+  response = failed ? response : walk_value(m, n, run, KEY_HITS, list, &w, 0, 0u);
+  walk_free(&w);
+  return response;
+}
+
+/* The line TEXT of a searchMax hit: at most 240 bytes, cut back to the
+   start of a UTF-8 character. */
+static const Value *walk_line(Machine *m, const Value *text) {
+  size_t len = text->nat > 240u ? 240u : (size_t)text->nat;
+  while (len > 0u && len < text->nat && ((unsigned char)text->name[len] & 0xC0u) == 0x80u) len--;
+  return len == text->nat ? text : arena_text(m, text->name, len);
+}
+
+/* searchMax (S9 row 19, O-S9-3 (a)): the search rules with the walk
+   options. A file above maxFileBytes is not read (skipped). Each hit is
+   {"path", "line", "text"}, the text at most 240 bytes. After maxHits
+   hits, cut is true. */
+static const Value *search_max(Machine *m, const IoNames *n, const IoRun *run, const Value *root_arg, const Value *needle, const Value *opt_arg) {
+  const char *root = NULL;
+  const Value *response = NULL;
+  const Value *list = run->jl_nil;
+  struct stat st;
+  WalkOpts o;
+  Walk w = {&o, NULL, 0u, 0u, 0u, 0, 0, 0, NULL, 0};
+  HitList h = {NULL, 0u, 0u};
+  uint64_t bytes = 0;
+  uint64_t files = 0;
+  uint64_t skipped = 0;
+  size_t shown = 0;
+  size_t i = 0;
+  int failed = 0;
+  int error = 0;
+  int ok = 1;
+  if (!fs_text(m, root_arg, &root)) return NULL;
+  if (needle->kind != VAL_TEXT) {
+    diag_fail(m->diag, "INTERNAL", m->def, "searchMax got a value that is not a text");
+    return NULL;
+  }
+  if (root == NULL) return fs_fail(m, "searchMax", NULL, "the path holds a NUL byte");
+  if (needle->nat == 0u) return fs_fail(m, "searchMax", root, "the search text is empty");
+  if (!walk_opts(m, n, "searchMax", root, opt_arg, 0, &o, &response)) return response;
+  error = fs_root_stat(root, &st);
+  if (error != 0) return fs_fail(m, "searchMax", root, strerror(error));
+  if (S_ISREG(st.st_mode)) {
+    w.cut = o.num[OPT_MAX_FILES] == 0;
+    w.files = w.cut ? 0u : 1u;
+    skipped = !w.cut && (uint64_t)st.st_size > (uint64_t)o.num[OPT_MAX_FILE_BYTES] ? 1u : 0u;
+    ok = w.cut || skipped == 1u || search_file(m, &h, root, needle, &error);
+  }
+  if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) response = walk_scan(m, "searchMax", root, &w, &bytes, &files, &failed);
+  for (i = 0; !failed && ok && error == 0 && !walk_cap(h.count, &o) && i < w.count; i++) {
+    const WalkItem *e = &w.items[i];
+    int big = e->kind == KIND_FILE && (uint64_t)e->size > (uint64_t)o.num[OPT_MAX_FILE_BYTES];
+    skipped += big ? 1u : 0u;
+    if (e->kind == KIND_FILE && !big) ok = search_file(m, &h, e->path, needle, &error);
+  }
+  if (!failed && ok && error != 0) {
+    response = fs_fail(m, "searchMax", i == 0u ? root : w.items[i - 1u].path, strerror(error));
+    failed = 1;
+  }
+  w.cut = w.cut || walk_cap(h.count, &o);
+  shown = walk_cap(h.count, &o) ? (size_t)o.num[OPT_MAX_HITS] : h.count;
+  for (i = shown; !failed && ok && i > 0u && list != NULL; i--) {
+    const Hit *hit = &h.items[i - 1u];
+    const Value *fields = json_field(m, n, run->key[KEY_TEXT], json_str(m, n, walk_line(m, hit->text)), run->jf_nil);
+    fields = json_field(m, n, run->key[KEY_LINE], json_num(m, n, hit->line), fields);
+    fields = json_field(m, n, run->key[KEY_PATH], json_str(m, n, hit->path), fields);
+    list = json_cons(m, n, json_wrap(m, n->jobj, fields), list);
+  }
+  response = !ok ? NULL : failed ? response : walk_value(m, n, run, KEY_HITS, list, &w, 1, skipped);
+  walk_free(&w);
+  free(h.items);
+  return response;
+}
+
+/* treeSize (S9 row 20, O-S9-7 (a)): the walk enters each level on the
+   device of ROOT (as du -x). Each directory to maxDepth (ROOT at level 0)
+   is {"path", "bytes", "files"}: st_blocks times 512 of it and of each
+   entry under it, and the count of the entries under it. The largest
+   first; after maxHits of them, cut is true. */
+static const Value *tree_size(Machine *m, const IoNames *n, const IoRun *run, const Value *root_arg, const Value *opt_arg) {
+  const char *root = NULL;
+  const Value *response = NULL;
+  const Value *list = run->jl_nil;
+  WalkOpts o;
+  Walk w = {&o, NULL, 0u, 0u, 0u, 0, 1, 0, NULL, 0};
+  WalkDir *dirs = NULL;
+  uint64_t bytes = 0;
+  uint64_t files = 0;
+  size_t count = 0;
+  size_t shown = 0;
+  int failed = 0;
+  if (!fs_text(m, root_arg, &root)) return NULL;
+  if (root == NULL) return fs_fail(m, "treeSize", NULL, "the path holds a NUL byte");
+  if (!walk_opts(m, n, "treeSize", root, opt_arg, 0, &o, &response)) return response;
+  response = walk_scan(m, "treeSize", root, &w, &bytes, &files, &failed);
+  dirs = failed ? NULL : malloc((w.count + 1u) * sizeof *dirs);
+  if (!failed && dirs == NULL) {
+    diag_fail(m->diag, "OOM", m->def, "no memory for %zu treeSize folders", w.count + 1u);
+    walk_free(&w);
+    return NULL;
+  }
+  if (!failed) {
+    dirs[count++] = (WalkDir){root, bytes, files};
+    for (size_t i = 0; i < w.count; i++)
+      if (w.items[i].kind == KIND_DIR && w.items[i].level <= (uint64_t)o.num[OPT_MAX_DEPTH])
+        dirs[count++] = (WalkDir){w.items[i].path, w.items[i].bytes, w.items[i].files};
+    qsort(dirs, count, sizeof *dirs, walk_size_order);
+  }
+  w.cut = w.cut || walk_cap(count, &o);
+  shown = walk_cap(count, &o) ? (size_t)o.num[OPT_MAX_HITS] : count;
+  for (size_t i = shown; !failed && i > 0u && list != NULL; i--) {
+    const WalkDir *d = &dirs[i - 1u];
+    const Value *fields = json_field(m, n, run->key[KEY_FILES], json_num(m, n, d->files), run->jf_nil);
+    fields = json_field(m, n, run->key[KEY_BYTES], json_num(m, n, d->bytes), fields);
+    fields = json_field(m, n, run->key[KEY_PATH], json_str(m, n, arena_text(m, d->path, strlen(d->path))), fields);
+    list = json_cons(m, n, json_wrap(m, n->jobj, fields), list);
+  }
+  response = failed ? response : walk_value(m, n, run, KEY_DIRS, list, &w, 0, 0u);
+  free(dirs);
+  walk_free(&w);
+  return response;
+}
+
 /* The trash name of the base name BASE (LEN bytes) at the try N: BASE,
    then BASE with ` N` before the last extension (Q6 (a)). A dot at the
    start of BASE is not an extension. Gives a malloc'd text. */
@@ -1839,6 +2322,18 @@ static int io_step(Machine *m, const IoNames *n, const IoRun *run, const Value *
     break;
   case LAYER_READ_FILE_MAX:
     response = read_file_max(m, field[0], field[1]);
+    next = field[2];
+    break;
+  case LAYER_FIND_MAX:
+    response = find_max(m, n, run, field[0], field[1], field[2]);
+    next = field[3];
+    break;
+  case LAYER_SEARCH_MAX:
+    response = search_max(m, n, run, field[0], field[1], field[2]);
+    next = field[3];
+    break;
+  case LAYER_TREE_SIZE:
+    response = tree_size(m, n, run, field[0], field[1]);
     next = field[2];
     break;
   case LAYER_MOVE_EXCL:

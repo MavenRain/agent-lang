@@ -183,3 +183,62 @@ gives each response as a domain value of `Sum Text Json`:
 - Input validation has its own detail text: `ollama: PATH: the path does
   not start with /`, `ollama: PATH: the path holds a space or a control
   byte` and `ollama: OLLAMA_HOST: TEXT` for a bad OLLAMA_HOST.
+
+## S9 shapes: stat and walk responses
+
+S9 adds no instance shape. The goldens of `examples/io.lang` and
+`examples/fs.lang` hold only closed values. At run time the driver gives
+the response of `stat`, `findMax`, `searchMax` and `treeSize` as a
+domain value of `Sum Text Json`. The `inr` values have these forms
+(`jsonRender` renders the Json payloads):
+
+- stat: `inr` of `{"kind","size","mtime"}` from `lstat`. The kind is the
+  S6 kind (`file`, `dir`, `link` or `other`), thus a link gives `link`.
+  The size is `st_size` in bytes. The mtime is `st_mtime` in seconds
+  after the epoch, as `jnum (inl n)` with a signed Int64 (an mtime
+  before the epoch stays negative), for example
+  `{"kind":"file","size":2,"mtime":1794491689}`.
+- findMax: `inr` of `{"hits","files","cut"}`. A hit is an entry with a
+  base name that the glob matches (as find), a size of `minSize` or
+  more and an mtime of `minMtime` or more. Each hit is
+  `{"path","kind","size","mtime"}` (from `lstat`, as stat). The hits are
+  in byte order of the path, for example
+  `{"hits":[{"path":"build/fs/term/find-max/a.c","kind":"file","size":2,"mtime":1794491689}],"files":3,"cut":false}`.
+- searchMax: `inr` of `{"hits","files","skipped","cut"}`. Each hit is
+  `{"path","line","text"}`, as search. The text stops at 240 bytes,
+  then moves back to the start of a UTF-8 character. `skipped` is the
+  count of the regular files above `maxFileBytes`, which the walk does
+  not read, for example
+  `{"hits":[{"path":"build/fs/term/search-max/a.txt","line":1,"text":"one apple"}],"files":2,"skipped":1,"cut":false}`.
+- treeSize: `inr` of `{"dirs","files","cut"}`. Each dir is
+  `{"path","bytes","files"}` for the root and for each folder at a level
+  of `maxDepth` or less (the root is level 0). `bytes` is `st_blocks`
+  times 512 of the folder and of each entry under it, on the device of
+  the root (as `du -x`). `files` is the count of the entries under it.
+  The largest comes first, a tie in byte order of the path, for example
+  `{"dirs":[{"path":"r","bytes":8192,"files":3},{"path":"r/d","bytes":4096,"files":1}],"files":3,"cut":false}`.
+- In each walk response, `files` is the count of the entries that the
+  walk looked at (`lstat`). For a directory root, the root and a skipNames entry are not in
+  the count. A searchMax regular file root counts as one, unless
+  maxFiles is zero: then no file is read, files is 0 and cut is true. `cut` is true when `maxFiles` stops the walk, or when there
+  are more hits (treeSize: dirs) than `maxHits`. `maxDepth` is a bound,
+  not a cut. A count or a byte number follows the S6 number rule (Q9).
+- The walk options are one Json object. A missing key takes its
+  default:  `maxDepth` 8 (ceiling 64), `maxHits` 50 (1000), `maxFiles`
+  20000 (200000), `maxFileBytes` 1048576 (16777216), `minSize` 0 and
+  `minMtime` 0 (findMax only, no ceiling), `skipPaths` and `skipNames`
+  empty.
+- skipPaths names absolute folders that the walk does not enter.
+  Existing paths are resolved before comparison, so relative roots,
+  trailing slashes and aliases match the same folder. The response
+  retains the original path spelling.
+- A failure is `inl` of `OP: ROOT: TEXT` (S6 Q12). A walk option error
+  has the texts `the walk options are not an object`, `the walk option
+  K is not known`, `... is given twice`, `... is not an integer`, `...
+  is negative`, `... is above N`, `... is not a list of texts`
+  (skipNames) and `... is not a list of absolute paths` (skipPaths), for
+  example `findMax: build/fs/pr/s9w-three: the walk option maxHits is
+  above 1000`. A NUL byte in the root gives `OP: the path holds a NUL
+  byte`, a NUL byte in the glob gives `findMax: ROOT: the glob holds a
+  NUL byte`, and an empty search text gives `searchMax: ROOT: the search
+  text is empty`.

@@ -2450,3 +2450,136 @@ and that an answer on the following line is preserved.
 After the fix, `make check` passes, including `check-clang`: path
 regressions 327, terminal environment 11, terminal 42, all with zero
 failures. The review found no CI or test weakening.
+
+### Chunk A3:  driver part 2
+
+Chunk A3 adds the driver part of the last 3 of the 11 S9 operations
+(PLAN 10.4 and 10.5):  `findMax` (18), `searchMax` (19) and `treeSize`
+(20), with the walk options (O-S9-2 (a), O-S9-3 (a), O-S9-7 (a)). Each
+operation is a Layer value with its `io_step` case. A failure is `inl`
+of `OP: ROOT: TEXT` (S6 Q12). The S6 `fs_walk` (find, search) does not
+change.
+
+Precondition:  HEAD d77e4e8 (the USER commit of A2 and the A2 review
+fix, D1), `git status --short` empty, the A2 gate GREEN. A3 is a hand
+build in 2 sessions:  session 1 (2026-11-06) did the driver and the path
+regressions, session 2 (2026-11-12) did the terminal rows, the mutants,
+the docs and the close.
+
+| Suite | Count |
+|---|---|
+| examples | 36 checked, 0 failed |
+| parse refusals | 14 |
+| check refusals | 99 |
+| evals | 211 |
+| json | 36 |
+| json refusals | 4 |
+| gate | 0 failures |
+| regressions | 6 |
+| printer regressions | 2 |
+| path regressions | 346 checked, 0 failed |
+| terminal environment | 11 checked, 0 failed |
+| terminal | 45 checked, 0 failed |
+
+`make -B check-clang` gives rc 0. The dash sweep is empty.
+`git diff --cached --check` is clean.
+
+Edit sites:
+
+- src/runtime/driver.c:  4 IoNames fields (`find_max`, `search_max`,
+  `tree_size`, `jbool`) and their `find_ctor` calls, the keys `hits`,
+  `files`, `cut`, `skipped`, `dirs` and `bytes`, 3 Layer values and
+  `layer_of` arms, and 3 `io_step` cases. One block before
+  `/* The trash name of the base name BASE`:  the walk options (`Opt`,
+  `opt_names`, `opt_defaults`, `opt_ceilings`, `WalkOpts`, `walk_opt`,
+  `walk_num`, `walk_list`, `walk_opts`), the capped walker (`WalkItem`,
+  `Walk`, `WalkDir`, `walk_free`, `walk_error`, `walk_name_skipped`,
+  `walk_path_skipped`, `walk_cap`, `walk_entry`, `walk_dir`,
+  `walk_order`, `walk_size_order`, `walk_scan`), `walk_hit`,
+  `walk_value`, `find_max`, `walk_line`, `search_max` and `tree_size`.
+- test/path-regressions.c:  `fs_s9a3_rows` with the 14 rows of PLAN
+  10.6 (3 for each operation, 5 for the walk options) and 5 review cases, the trees
+  `fs_s9w_three`, `fs_s9w_skip`, `fs_s9w_depth`, `fs_s9w_search`,
+  `fs_s9w_long` and `fs_s9w_tree`, the macros `FS_X5`, `FS_X25`,
+  `FS_X100`, `FS_OPT` and `FS_NUM`, and the helpers `fs_cat`,
+  `fs_hit_text`, `fs_blocks` and `fs_walk_case`. The rows make the
+  expected texts that depend on the host at test time (A2 D8).
+- test/terminal.c:  the fs rows find-max, search-max and tree-size in
+  `fs_rows`, and their trees in `fs_items`.
+- test/term/:  9 new files (NAME.lang, NAME.code and NAME.out for
+  find-max, search-max and tree-size).
+- formers/tcc-json.md:  `## S9 shapes` (stat, findMax, searchMax and
+  treeSize).
+
+The generators s9a3-rows.py and s9a3-term.py in the work folder made
+the rows. Each anchor occurs once.
+
+| Id | Deviation |
+|---|---|
+| D1 | The USER commit d77e4e8 holds the A2 review fix (`confirm_tty` drains a long line, 2 rows, `#### A2 review`). Thus the base count of the path regressions is 327, not 325. |
+| D2 | A new capped walker (`walk_entry`, `walk_dir`, `walk_scan`) does the three operations. The S6 `fs_walk` (find, search) does not change. |
+| D3 | Depth:  the root is level 0. The walk lists an entry at a level of `maxDepth` or less. It enters a folder at level L only when L is less than `maxDepth`. `maxDepth` is a bound, not a cut (`cut` stays false). |
+| D4 | `cut` is true when `maxFiles` stops the walk (one more entry was there), or when there are more hits (treeSize:  folders) than `maxHits`. |
+| D5 | `files` is the count of the entries that the walk looked at (`lstat`). A skipNames entry is not in the count. searchMax on a regular file root gives `files` 1 unless `maxFiles` is 0; then it gives `files` 0, no hits and `cut` true (A3 review). searchMax on a link root gives `files` 0 and no hits (S6 rule). |
+| D6 | skipNames (fnmatch, flags 0, on the base name):  the walk does not list or enter the entry. skipPaths:  the walk lists the folder but does not enter it. The walk resolves paths before comparing them (A3 review), with literal matching when resolution fails. The walk does not enter a root that is in skipPaths. |
+| D7 | The option errors are `inl OP: ROOT: TEXT` (S6 Q12):  `the walk options are not an object`, `the walk option K is not known`, `... is given twice`, `... is not an integer`, `... is negative`, `... is above N`, `... is not a list of texts` (skipNames) and `... is not a list of absolute paths` (skipPaths;  also a NUL byte or an item that is not a text). minSize and minMtime are not known keys of searchMax and treeSize. |
+| D8 | searchMax does not read a regular file above `maxFileBytes`, and the file counts in `skipped`. The walk reads a binary file, but the file gives no hits (S6). The hit text stops at 240 bytes, then moves back to the start of a UTF-8 character. A read error gives `inl` (S6). After more than `maxHits` hits, the walk reads no more files. |
+| D9 | treeSize is `du -x`:  the walk enters each level (`maxDepth` limits only the list). It does not enter a folder on another device (the bytes of that folder are 0, and it counts as an entry). Each folder at a level of `maxDepth` or less, the root included, is `{"path", "bytes", "files"}`. `bytes` is `st_blocks` times 512 of the folder and of each entry under it. `files` is the count of the entries under it. The largest comes first, a tie in byte order. A hard link counts each time. |
+| D10 | A walk error (opendir EACCES or EPERM) gives `inl`, as S6. OPEN for chunk B or C:  HOME holds EPERM folders, thus fsq must give skipPaths (or the USER rules that the walk skips a folder that it cannot read). |
+| D11 | A Json Bool is `jbool` of `val_nat` 0 or 1. IoNames got the `jbool` constructor. |
+| D12 | No row uses a negative literal. Row 11 (`walk options maxHits above the ceiling`) tests the ceiling. |
+| D13 | The terminal rows find-max and tree-size write `host` in place of each `mtime` and each `bytes` value (a `mask` def:  a fold over Json with `boolIf` and `textEq`), as A2 D10. The row search-max has no host value. The path regressions check the values. |
+| D14 | M12 also kills `searchMax maxHits 1 of 5` and `treeSize maxHits 1 of 2 cut`, because the three operations use the same `walk_cap`. |
+| D15 | The final gate ran while the docs were written. The docs are not build inputs, and driver.c and the tests did not change after the mutant restore. |
+
+| Id | Mutant | Killer |
+|---|---|---|
+| M12 | the hit cap lets one more hit in (`walk_cap`:  `count > maxHits + 1`) | path regression `FAIL IO driver: findMax maxHits 2 of 3 M12: status 0, 278 bytes` (3 hits, `"cut":false`) (KILLED;  then `searchMax maxHits 1 of 5` and `treeSize maxHits 1 of 2 cut`, D14) |
+| M13 | the walk ignores `skipPaths` (`walk_entry` enters a skipped folder;  `walk_scan` still uses `walk_path_skipped`, thus no unused function) | path regression `FAIL IO driver: findMax hit in a skipped folder M13: status 0, 268 bytes` (the hit `skip/a.txt` is in, `"files":4`) (KILLED) |
+
+M12 and M13 ran after `git add`, each with `make -B check`, and each was
+restored from the index (`git diff --quiet` gives 0). The runner is
+s9a3-mutants.py in the work folder (s9a2-mutants.py with a new LOGS and
+MUTANTS). Each mutant built, thus each kill is a row kill (A2 D12).
+After the restore, `make -B check` is GREEN and `make -B check-clang`
+gives rc 0 (the final gate).
+
+#### A3 review (2026-11-20)
+
+- MEDIUM: absolute skipPaths did not prune folders when the root was
+  relative or ended with a slash. Four new C cases reproduced entry into
+  a skipped folder in findMax, searchMax and treeSize. Resolve option
+  paths and walked folders before comparison, retaining the original
+  response path spelling and literal matching when resolution fails.
+- MEDIUM: searchMax on a regular file ignored maxFiles 0. A new C case
+  reproduced a hit with files 1 and cut false. The direct-file branch
+  now returns no hits, files 0 and cut true without reading the file.
+
+All five review cases failed before their fixes. make check, including
+check-clang, passes with 346 path regressions, 11 terminal environment
+checks and 45 terminal checks. No test or CI check was weakened.
+
+### Chunk A close
+
+Chunk A is closed. A1 (96e5473) added the layer and the check of the 11
+S9 operations. A2 (d77e4e8, with the A2 review fix) and A3 added the
+driver part of each operation, the `tty_fd` and `log_path` seams and the
+timeout variable. The 13 driver mutants M1 to M13 (PLAN 10.7) are
+killed:  M1 to M11 in A2, M12 and M13 in A3.
+
+| Suite | S8 close | Chunk A end | S9 target (after chunk C) |
+|---|---|---|---|
+| examples | 36 | 36 | 37 |
+| check refusals | 88 | 99 | 99 |
+| evals | 200 | 211 | 221 |
+| json | 36 | 36 | 37 |
+| path regressions | 301 | 346 | 347 |
+| terminal environment | 9 | 11 | 11 |
+| terminal | 31 | 45 | 48 |
+
+The path regression target is 347, not 340, because the A2 review added
+2 rows and the A3 review added 5. The terminal target is 48, not 47 (A2 D9). Chunk B adds
+examples/fsq.lang, the make target `fsq`, 10 closed evals and the
+mutants M14, M15 and M18. Chunk C adds the round trips, the fsq rows,
+the mutants M16 and M17 and the S9 close. OPEN for chunk B or C:  A3 D10
+(HOME holds EPERM folders).

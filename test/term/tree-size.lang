@@ -1,0 +1,8 @@
+-- Writes the treeSize response of its own tree (S9):  the root and the
+-- folder d, the largest first. The bytes change with the file system, thus
+-- the row writes host for them (A2 D10). The path regressions check them.
+def mask : Text -> Json -> Json :=
+  fun (k : Text) (j : Json) => fold Json JsonList JsonFields jnull (fun (b : Bool) => jbool b) (fun (n : Sum Int64 Text) => jnum n)
+    (fun (t : Text) => jstr t) (fun (l : JsonList) => jarr l) (fun (f : JsonFields) => jobj f) jlNil (fun (h : Json) (t : JsonList) => jlCons h t)
+    jfNil (fun (key : Text) (v : Json) (t : JsonFields) => jfCons key (boolIf Json (textEq key k) (jstr "host") v) t) j
+def main : IO Unit := bind (treeSize "build/fs/term/tree-size" (jobj jfNil)) (fun (r : Sum Text Json) => write (textAppend (either (fun (e : Text) => textAppend "inl " e) (fun (j : Json) => jsonRender (mask "bytes" j)) r) "\n"))
