@@ -232,6 +232,10 @@ domain value of `Sum Text Json`. The `inr` values have these forms
   Existing paths are resolved before comparison, so relative roots,
   trailing slashes and aliases match the same folder. The response
   retains the original path spelling.
+- A folder under the root that opendir refuses with EACCES or EPERM
+  (for example a macOS TCC folder in HOME) is listed but not entered,
+  as a skipPaths folder (O-S9-8 (a), S9 chunk B). No response field
+  changes. A root that opendir refuses still gives `inl` (S6 Q12).
 - A failure is `inl` of `OP: ROOT: TEXT` (S6 Q12). A walk option error
   has the texts `the walk options are not an object`, `the walk option
   K is not known`, `... is given twice`, `... is not an integer`, `...

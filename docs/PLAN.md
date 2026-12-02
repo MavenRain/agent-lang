@@ -838,3 +838,13 @@ O-S9-4=a O-S9-5=a O-S9-6=a O-S9-7=a` (or other letters).
 
 RULED 2026-10-24 (S9 chunk A1):  each item is (a) (section 1, `### USER
 ruling (S9)`).  Sections 10.3 to 10.7 stay as written.
+
+- O-S9-8 A folder that the walk cannot open (STATUS A3 D10;  macOS TCC
+  gives EPERM for some folders in HOME):  (a) the walk (`findMax`,
+  `searchMax`, `treeSize`) lists a folder under the root that opendir
+  refuses with EACCES or EPERM, but does not enter it, as a skipPaths
+  folder;  no response field changes;  a root that opendir refuses still
+  gives `inl`;  (b) the walk error stays `inl` (S6), and fsq gives
+  skipPaths for each such folder.
+
+RULED 2026-11-20 (S9 chunk B):  (a) (STATUS `### Chunk B`, D2).

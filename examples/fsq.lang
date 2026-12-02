@@ -1,0 +1,297 @@
+-- The file question program (S9, PLAN 10.3). fsq QUESTION asks the model
+-- one question about the files under the root and writes the answer. The
+-- options are --model NAME (default llama3.2:latest, O-S9-6) and --root DIR
+-- (default HOME, O-S9-1). The loop has at most 8 steps. Each step sends one
+-- request to /api/chat with the 9 tool definitions. When the reply has
+-- tool_calls, fsq runs each call, adds the assistant message and one tool
+-- message for each result, and sends the next step. A reply with no
+-- tool_calls gives the answer. The policy and the cut are closed functions,
+-- thus the gate evaluates them. The file has no import: itemsOf, fieldOf
+-- and textOf are the folds of examples/ollama.lang.
+def noJson : List Json := nil
+def noText : List Text := nil
+def itemsOf : Json -> List Json :=
+  fun (j : Json) => second (fold (Prod Json (List Json)) (Prod JsonList (List Json)) JsonFields
+    (pair jnull noJson) (fun (b : Bool) => pair (jbool b) noJson) (fun (n : Sum Int64 Text) => pair (jnum n) noJson) (fun (t : Text) => pair (jstr t) noJson)
+    (fun (l : Prod JsonList (List Json)) => pair (jarr (first l)) (second l)) (fun (f : JsonFields) => pair (jobj f) noJson)
+    (pair jlNil noJson) (fun (h : Prod Json (List Json)) (t : Prod JsonList (List Json)) => pair (jlCons (first h) (first t)) (cons (first h) (second t)))
+    jfNil (fun (k : Text) (v : Prod Json (List Json)) (t : JsonFields) => jfCons k (first v) t) j)
+def fieldOf : Text -> Json -> Json :=
+  fun (k : Text) (j : Json) => second (fold (Prod Json Json) JsonList (Prod JsonFields Json)
+    (pair jnull jnull) (fun (b : Bool) => pair (jbool b) jnull) (fun (n : Sum Int64 Text) => pair (jnum n) jnull) (fun (t : Text) => pair (jstr t) jnull)
+    (fun (l : JsonList) => pair (jarr l) jnull) (fun (f : Prod JsonFields Json) => pair (jobj (first f)) (second f))
+    jlNil (fun (h : Prod Json Json) (t : JsonList) => jlCons (first h) t)
+    (pair jfNil jnull) (fun (key : Text) (v : Prod Json Json) (t : Prod JsonFields Json) => pair (jfCons key (first v) (first t)) (boolIf Json (textEq key k) (first v) (second t))) j)
+def textOf : Json -> Text :=
+  fun (j : Json) => fold Text Unit Unit "" (fun (b : Bool) => "") (fun (n : Sum Int64 Text) => "") (fun (t : Text) => t) (fun (l : Unit) => "") (fun (f : Unit) => "")
+    unit (fun (h : Text) (t : Unit) => unit) unit (fun (k : Text) (v : Text) (t : Unit) => unit) j
+-- numberOf gives the Int64 of a JSON integer. argInt also takes a string
+-- of digits (jsonParse). intArg gives D when the key K of the arguments A
+-- has no integer. textArg gives D when the key K has no text or "".
+def noInt : Option Int64 := none
+def intOfNum : Sum Int64 Text -> Option Int64 :=
+  fun (n : Sum Int64 Text) => either (fun (i : Int64) => some i) (fun (t : Text) => noInt) n
+def numberOf : Json -> Option Int64 :=
+  fun (j : Json) => fold (Option Int64) Unit Unit noInt (fun (b : Bool) => noInt) (fun (n : Sum Int64 Text) => intOfNum n) (fun (t : Text) => noInt) (fun (l : Unit) => noInt) (fun (f : Unit) => noInt)
+    unit (fun (h : Option Int64) (t : Unit) => unit) unit (fun (k : Text) (v : Option Int64) (t : Unit) => unit) j
+def argInt : Json -> Option Int64 :=
+  fun (j : Json) => option (either (fun (e : Text) => noInt) numberOf (jsonParse (textOf j))) (fun (i : Int64) => some i) (numberOf j)
+def intArg : Int64 -> Text -> Json -> Int64 :=
+  fun (d : Int64) (k : Text) (a : Json) => option d (fun (i : Int64) => i) (argInt (fieldOf k a))
+def textArg : Text -> Text -> Json -> Text :=
+  fun (d : Text) (k : Text) (a : Json) => boolIf Text (textEq (textOf (fieldOf k a)) "") d (textOf (fieldOf k a))
+def intText : Int64 -> Text := fun (i : Int64) => option "-" (fun (n : Nat) => natShow n) (int64ToNat i)
+def num : Int64 -> Json := fun (i : Int64) => jnum (inl i)
+-- The text helpers. orB is the Bool or. startsWith and endsWith compare
+-- the bytes. lastSlash gives the index of the last "/" (as lastDot of
+-- examples/organize.lang). baseOf gives the bytes after it.
+def orB : Bool -> Bool -> Bool := fun (a : Bool) (b : Bool) => boolIf Bool a true b
+def startsWith : Text -> Text -> Bool :=
+  fun (t : Text) (p : Text) => boolIf Bool (natLe (textLength p) (textLength t)) (textEq (textSlice t 0 (textLength p)) p) false
+def endsWith : Text -> Text -> Bool :=
+  fun (t : Text) (s : Text) => boolIf Bool (natLe (textLength s) (textLength t)) (textEq (textSlice t (natSub (textLength t) (textLength s)) (textLength t)) s) false
+def noNat : Option Nat := none
+def lastSlash : Text -> Option Nat :=
+  fun (t : Text) => second (fold (fun (acc : Prod Nat (Option Nat)) => pair (succ (first acc)) (boolIf (Option Nat) (textEq (textSlice t (first acc) (succ (first acc))) "/") (some (first acc)) (second acc))) (pair 0 noNat) (textLength t))
+def baseOf : Text -> Text :=
+  fun (t : Text) => option t (fun (i : Nat) => textSlice t (succ i) (textLength t)) (lastSlash t)
+def join : Text -> Text -> Text :=
+  fun (d : Text) (n : Text) => boolIf Text (endsWith d "/") (textAppend d n) (textAppend d (textAppend "/" n))
+-- The policy (PLAN 10.3). under gives true when the path P is the folder
+-- R or a path under it. denied gives true for a path in a denied folder of
+-- HOME H or with a denied base name. absPath puts a path of the model that
+-- does not start with "/" under the root R.
+def under : Text -> Text -> Bool :=
+  fun (r : Text) (p : Text) => orB (textEq p r) (startsWith p (boolIf Text (endsWith r "/") r (textAppend r "/")))
+def deniedFolders : Text -> List Text :=
+  fun (h : Text) => cons (join h ".ssh") (cons (join h ".aws") (cons (join h ".gnupg") (cons (join h "Library/Keychains") noText)))
+def deniedName : Text -> Bool :=
+  fun (b : Text) => orB (startsWith b ".env") (orB (endsWith b ".pem") (orB (endsWith b ".p12") (orB (endsWith b ".pfx")
+    (orB (textEq b "id_rsa") (orB (textEq b "id_dsa") (orB (textEq b "id_ecdsa") (textEq b "id_ed25519")))))))
+def denied : Text -> Text -> Bool :=
+  fun (h : Text) (p : Text) => orB (fold (fun (f : Text) (rest : Bool) => orB (under f p) rest) false (deniedFolders h)) (deniedName (baseOf p))
+def absPath : Text -> Text -> Text :=
+  fun (r : Text) (p : Text) => boolIf Text (startsWith p "/") p (boolIf Text (textEq p "") r (join r p))
+-- allow H R C P S checks the realPath response S of the path P. It gives
+-- inr of the resolved path when that path is in the root R and not
+-- denied, else inl of the refusal. A change (C true) needs a path below R.
+def inRoot : Bool -> Text -> Text -> Bool :=
+  fun (c : Bool) (r : Text) (q : Text) => boolIf Bool c (boolIf Bool (textEq q r) false (under r q)) (under r q)
+def allow : Text -> Text -> Bool -> Text -> Sum Text Text -> Sum Text Text :=
+  fun (h : Text) (r : Text) (c : Bool) (p : Text) (s : Sum Text Text) => either (fun (e : Text) => inl e)
+    (fun (q : Text) => boolIf (Sum Text Text) (inRoot c r q) (boolIf (Sum Text Text) (denied h q) (inl (textAppend p ": the path is denied")) (inr q))
+      (inl (textAppend p ": the path is not under the root"))) s
+-- The cut (PLAN 10.3). keepEntries keeps at most 50 entries and gives the
+-- note with the count of the dropped entries. cutText keeps at most 4096
+-- bytes, moved back to a UTF-8 boundary (utf8Back), and gives the note
+-- with the count of the dropped bytes.
+def count : List Json -> Nat := fun (l : List Json) => fold (fun (x : Json) (n : Nat) => succ n) 0 l
+def take : Nat -> List Json -> List Json :=
+  fun (n : Nat) (l : List Json) => fold (fun (x : Json) (rest : Nat -> List Json) (k : Nat) => boolIf (List Json) (natEq k 0) noJson (cons x (rest (natSub k 1)))) (fun (k : Nat) => noJson) l n
+def note : Nat -> Text -> Text :=
+  fun (d : Nat) (what : Text) => boolIf Text (natEq d 0) "" (textAppend "\nnote: " (textAppend (natShow d) (textAppend " more " (textAppend what " are not shown"))))
+def keepEntries : List Json -> Prod (List Json) Text :=
+  fun (l : List Json) => pair (take 50 l) (note (natSub (count l) 50) "entries")
+def dropEnd : Nat -> Text -> Text := fun (k : Nat) (t : Text) => textSlice t 0 (natSub (textLength t) k)
+def utf8Back : Text -> Text :=
+  fun (t : Text) => boolIf Text (textUtf8 t) t (boolIf Text (textUtf8 (dropEnd 1 t)) (dropEnd 1 t) (boolIf Text (textUtf8 (dropEnd 2 t)) (dropEnd 2 t) (dropEnd 3 t)))
+def cutAt : Text -> Text -> Text :=
+  fun (t : Text) (k : Text) => textAppend k (note (natSub (textLength t) (textLength k)) "bytes")
+def cutText : Text -> Text :=
+  fun (t : Text) => boolIf Text (natLe (textLength t) 4096) t (cutAt t (utf8Back (textSlice t 0 4096)))
+-- The results for the model. view gives the JSON array of the kept
+-- entries and the note. info gives the keys KS of a walk response. walkText
+-- gives the text of a walk response: the hits with a denied path drop
+-- (hitsView), then the cut.
+def toJL : List Json -> JsonList := fun (l : List Json) => fold (fun (x : Json) (t : JsonList) => jlCons x t) jlNil l
+def strList : List Text -> JsonList := fun (l : List Text) => fold (fun (x : Text) (t : JsonList) => jlCons (jstr x) t) jlNil l
+def view : Prod (List Json) Text -> Text := fun (k : Prod (List Json) Text) => textAppend (jsonRender (jarr (toJL (first k)))) (second k)
+def pathOk : Text -> Json -> Bool := fun (h : Text) (x : Json) => boolIf Bool (denied h (textOf (fieldOf "path" x))) false true
+def hitsView : Text -> Text -> Json -> Text :=
+  fun (h : Text) (k : Text) (j : Json) => view (keepEntries (filter (pathOk h) (itemsOf (fieldOf k j))))
+def info : List Text -> Json -> Text :=
+  fun (ks : List Text) (j : Json) => textAppend "\n" (jsonRender (jobj (fold (fun (k : Text) (t : JsonFields) => jfCons k (fieldOf k j) t) jfNil ks)))
+def walkText : Text -> Text -> List Text -> Sum Text Json -> Text :=
+  fun (h : Text) (k : Text) (ks : List Text) (s : Sum Text Json) => either (fun (e : Text) => e) (fun (j : Json) => cutText (textAppend (hitsView h k j) (info ks j))) s
+def findText : Text -> Sum Text Json -> Text := fun (h : Text) (s : Sum Text Json) => walkText h "hits" (cons "files" (cons "cut" noText)) s
+def sizeOf : Json -> Nat :=
+  fun (j : Json) => option 0 (fun (i : Int64) => option 0 (fun (n : Nat) => n) (int64ToNat i)) (numberOf (fieldOf "size" j))
+def readText : Nat -> Text -> Text :=
+  fun (n : Nat) (t : Text) => boolIf Text (textUtf8 (utf8Back t)) (textAppend (utf8Back t) (note (natSub n (textLength (utf8Back t))) "bytes"))
+    (textAppend "binary file, " (textAppend (natShow n) " bytes"))
+def capRead : Int64 -> Int64 := fun (d : Int64) => boolIf Int64 (int64Le d 0) 4096 (boolIf Int64 (int64Le d 4096) d 4096)
+def minMtime : Int64 -> Int64 -> Int64 :=
+  fun (t : Int64) (d : Int64) => boolIf Int64 (orB (int64Le d 0) (int64Le t 0)) 0
+    (boolIf Int64 (int64Le d (option 0 (fun (q : Int64) => q) (int64Div t 86400))) (int64Sub t (int64Mul d 86400)) 0)
+def cappedArg : Int64 -> Text -> Json -> Int64 :=
+  fun (cap : Int64) (name : Text) (a : Json) => (fun (n : Int64) => boolIf Int64 (int64Le n cap) n cap) (intArg cap name a)
+def deniedNames : List Text :=
+  cons ".env*" (cons "*.pem" (cons "*.p12" (cons "*.pfx" (cons "id_rsa" (cons "id_dsa" (cons "id_ecdsa" (cons "id_ed25519" noText)))))))
+def skips : Text -> JsonFields -> JsonFields := fun (h : Text) (t : JsonFields) => jfCons "skipPaths" (jarr (strList (deniedFolders h))) (jfCons "skipNames" (jarr (strList deniedNames)) t)
+def findOptions : Text -> Int64 -> Json -> Json :=
+  fun (h : Text) (t : Int64) (a : Json) => jobj (jfCons "maxDepth" (num (cappedArg 8 "max_depth" a)) (jfCons "minSize" (num (intArg 0 "min_size" a))
+    (jfCons "minMtime" (num (minMtime t (intArg 0 "modified_within" a))) (skips h jfNil))))
+def nameOk : Text -> Text -> Json -> Bool :=
+  fun (h : Text) (p : Text) (x : Json) => boolIf Bool (denied h (join p (textOf (fieldOf "name" x)))) false true
+def statLine : Text -> Sum Text Json -> Json :=
+  fun (n : Text) (s : Sum Text Json) => jobj (jfCons "name" (jstr n) (either (fun (e : Text) => jfCons "error" (jstr e) jfNil)
+    (fun (j : Json) => jfCons "kind" (fieldOf "kind" j) (jfCons "size" (fieldOf "size" j) (jfCons "mtime" (fieldOf "mtime" j) jfNil))) s))
+-- The read tools. guard runs K at the resolved path of P, or gives the
+-- refusal text to the model. list_dir runs stat for each kept entry.
+def guard : Text -> Text -> Bool -> Text -> (Text -> IO Text) -> IO Text :=
+  fun (h : Text) (r : Text) (c : Bool) (p : Text) (k : Text -> IO Text) => bind (realPath (absPath r p)) (fun (s : Sum Text Text) => either (fun (e : Text) => ioPure Text e) k (allow h r c p s))
+def statAll : Text -> List Json -> IO (List Json) :=
+  fun (p : Text) (l : List Json) => fold (fun (x : Json) (rest : IO (List Json)) => bind (stat (join p (textOf (fieldOf "name" x))))
+    (fun (s : Sum Text Json) => map (fun (t : List Json) => cons (statLine (textOf (fieldOf "name" x)) s) t) rest)) (ioPure (List Json) noJson) l
+def listKept : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (p : Text) (j : Json) => map (fun (l : List Json) => cutText (textAppend (jsonRender (jarr (toJL l))) (second (keepEntries (filter (nameOk h p) (itemsOf j))))))
+    (statAll p (first (keepEntries (filter (nameOk h p) (itemsOf j)))))
+def listTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r false (textOf (fieldOf "path" a)) (fun (p : Text) => bind (listDir p) (fun (s : Sum Text Json) => either (fun (e : Text) => ioPure Text e) (listKept h p) s))
+def findTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r false (textOf (fieldOf "root" a)) (fun (p : Text) => bind now (fun (t : Int64) => map (findText h) (findMax p (textArg "*" "name_glob" a) (findOptions h t a))))
+def readTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r false (textOf (fieldOf "path" a)) (fun (p : Text) => bind (stat p) (fun (s : Sum Text Json) => either (fun (e : Text) => ioPure Text e)
+    (fun (j : Json) => map (fun (t : Sum Text Text) => either (fun (e : Text) => e) (readText (sizeOf j)) t) (readFileMax p (capRead (intArg 4096 "max_bytes" a)))) s))
+def searchTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r false (textOf (fieldOf "root" a)) (fun (p : Text) => map (walkText h "hits" (cons "files" (cons "skipped" (cons "cut" noText))))
+    (searchMax p (textOf (fieldOf "needle" a)) (jobj (jfCons "maxHits" (num (cappedArg 50 "max_hits" a)) (skips h jfNil)))))
+def usageTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r false (textOf (fieldOf "root" a)) (fun (p : Text) => map (walkText h "dirs" (cons "files" (cons "cut" noText)))
+    (treeSize p (jobj (jfCons "maxDepth" (num (cappedArg 2 "max_depth" a)) (skips h jfNil)))))
+-- The change tools. change shows OP with the resolved paths in the confirm
+-- prompt and runs ACT only at true. After the change, appendLog adds one
+-- JSON line; a log failure goes to standard output and to the model. A
+-- refused change gives "the user declined".
+def outcome : Sum Text Unit -> Text := fun (s : Sum Text Unit) => either (fun (e : Text) => e) (fun (u : Unit) => "ok") s
+def logLine : Int64 -> Text -> List Text -> Text -> Text :=
+  fun (t : Int64) (op : Text) (ps : List Text) (res : Text) => textAppend (jsonRender (jobj (jfCons "time" (num t) (jfCons "op" (jstr op) (jfCons "paths" (jarr (strList ps)) (jfCons "result" (jstr res) jfNil)))))) "\n"
+def logged : Text -> List Text -> Text -> IO Text :=
+  fun (op : Text) (ps : List Text) (res : Text) => bind now (fun (t : Int64) => bind (appendLog (logLine t op ps res)) (fun (s : Sum Text Unit) => either
+    (fun (e : Text) => map (fun (u : Unit) => textAppend res (textAppend "; the log failed: " e)) (write (textAppend "fsq: the log failed: " (textAppend e "\n"))))
+    (fun (u : Unit) => ioPure Text res) s))
+def change : Text -> List Text -> Text -> IO (Sum Text Unit) -> IO Text :=
+  fun (op : Text) (ps : List Text) (shown : Text) (act : IO (Sum Text Unit)) => bind (confirm (textAppend "fsq: " (textAppend op (textAppend " " (textAppend shown "? [y/N] ")))))
+    (fun (y : Bool) => boolIf (IO Text) y (bind act (fun (s : Sum Text Unit) => logged op ps (outcome s))) (ioPure Text "the user declined"))
+def makeTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r true (textOf (fieldOf "path" a)) (fun (p : Text) => change "make_dir" (cons p noText) p (makeDir p))
+def moveTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r true (textOf (fieldOf "src" a)) (fun (x : Text) => guard h r true (textOf (fieldOf "dst" a))
+    (fun (y : Text) => change "move" (cons x (cons y noText)) (textAppend x (textAppend " to " y)) (moveExcl x y)))
+def copyTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r false (textOf (fieldOf "src" a)) (fun (x : Text) => guard h r true (textOf (fieldOf "dst" a))
+    (fun (y : Text) => change "copy" (cons x (cons y noText)) (textAppend x (textAppend " to " y)) (copy x y)))
+def trashTool : Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (a : Json) => guard h r true (textOf (fieldOf "path" a)) (fun (p : Text) => change "trash" (cons p noText) p (trash p))
+def runTool : Text -> Text -> Text -> Json -> IO Text :=
+  fun (h : Text) (r : Text) (n : Text) (a : Json) => boolIf (IO Text) (textEq n "list_dir") (listTool h r a) (boolIf (IO Text) (textEq n "find") (findTool h r a)
+    (boolIf (IO Text) (textEq n "read_file") (readTool h r a) (boolIf (IO Text) (textEq n "search_text") (searchTool h r a)
+    (boolIf (IO Text) (textEq n "disk_usage") (usageTool h r a) (boolIf (IO Text) (textEq n "make_dir") (makeTool h r a)
+    (boolIf (IO Text) (textEq n "move") (moveTool h r a) (boolIf (IO Text) (textEq n "copy") (copyTool h r a)
+    (boolIf (IO Text) (textEq n "trash") (trashTool h r a) (ioPure Text (textAppend "unknown tool " n))))))))))
+-- The tool definitions (9, PLAN 10.3). A number argument has the type
+-- integer; fsq also takes a string of digits.
+def prop : Text -> Text -> Text -> JsonFields -> JsonFields :=
+  fun (k : Text) (ty : Text) (d : Text) (t : JsonFields) => jfCons k (jobj (jfCons "type" (jstr ty) (jfCons "description" (jstr d) jfNil))) t
+def tool : Text -> Text -> JsonFields -> List Text -> Json :=
+  fun (n : Text) (d : Text) (ps : JsonFields) (req : List Text) => jobj (jfCons "type" (jstr "function") (jfCons "function" (jobj (jfCons "name" (jstr n) (jfCons "description" (jstr d)
+    (jfCons "parameters" (jobj (jfCons "type" (jstr "object") (jfCons "properties" (jobj ps) (jfCons "required" (jarr (strList req)) jfNil)))) jfNil)))) jfNil))
+def tools : JsonList :=
+  jlCons (tool "list_dir" "List the entries of a folder with the kind, size and mtime of each entry." (prop "path" "string" "The folder." jfNil) (cons "path" noText))
+  (jlCons (tool "find" "Find the entries under a folder with a base name that matches a glob." (prop "root" "string" "The folder to search."
+    (prop "name_glob" "string" "A glob for the base name, for example *.pdf. The default is *." (prop "min_size" "integer" "The smallest size in bytes."
+    (prop "modified_within" "integer" "Only the entries changed in this number of days." (prop "max_depth" "integer" "The deepest folder level, default 8." jfNil))))) (cons "root" noText))
+  (jlCons (tool "read_file" "Read the start of a text file." (prop "path" "string" "The file." (prop "max_bytes" "integer" "At most this number of bytes, 4096 or less." jfNil)) (cons "path" noText))
+  (jlCons (tool "search_text" "Find the lines that hold a text in the files under a folder." (prop "root" "string" "The folder to search."
+    (prop "needle" "string" "The text to find." (prop "max_hits" "integer" "At most this number of lines, default 50." jfNil))) (cons "root" (cons "needle" noText)))
+  (jlCons (tool "disk_usage" "Give the disk use of a folder and of the folders under it, the largest first." (prop "root" "string" "The folder."
+    (prop "max_depth" "integer" "The deepest folder level to show, default 2." jfNil)) (cons "root" noText))
+  (jlCons (tool "make_dir" "Make a folder. The user must say yes." (prop "path" "string" "The new folder." jfNil) (cons "path" noText))
+  (jlCons (tool "move" "Move a file or folder to a new path. It does not replace an entry. The user must say yes." (prop "src" "string" "The file or folder to move."
+    (prop "dst" "string" "The new path." jfNil)) (cons "src" (cons "dst" noText)))
+  (jlCons (tool "copy" "Copy a file or folder to a new path. It does not replace an entry. The user must say yes." (prop "src" "string" "The file or folder to copy."
+    (prop "dst" "string" "The new path." jfNil)) (cons "src" (cons "dst" noText)))
+  (jlCons (tool "trash" "Move a file or folder into the trash. The user must say yes." (prop "path" "string" "The file or folder." jfNil) (cons "path" noText)) jlNil))))))))
+-- The messages (as examples/chat.lang). callName and callArgs read one
+-- entry of tool_calls; the arguments are an object or the JSON text of an
+-- object. msgOf gives the message of the first response object.
+def entry : Text -> Text -> Json :=
+  fun (role : Text) (t : Text) => jobj (jfCons "role" (jstr role) (jfCons "content" (jstr t) jfNil))
+def snocList : Log -> JsonList -> JsonList :=
+  fun (l : Log) => fold (fun (t : JsonList) => t) (fun (rest : JsonList -> JsonList) (e : Json) (t : JsonList) => rest (jlCons e t)) l
+def messages : Log -> JsonList := fun (l : Log) => snocList l jlNil
+def systemText : Text -> Text :=
+  fun (r : Text) => textAppend "You answer questions about the files under " (textAppend r ". Use the tools. A relative path is under that folder. A change runs only when the user says yes.")
+def firstLog : Text -> Text -> Log := fun (r : Text) (q : Text) => logAppend (logAppend logEmpty (entry "system" (systemText r))) (entry "user" q)
+def requestWith : JsonList -> Text -> Log -> Json :=
+  fun (ts : JsonList) (m : Text) (l : Log) => jobj (jfCons "model" (jstr m) (jfCons "messages" (jarr (messages l)) (jfCons "tools" (jarr ts) (jfCons "stream" (jbool false)
+    (jfCons "think" (jbool false) (jfCons "options" (jobj (jfCons "num_ctx" (num 8192) jfNil)) (jfCons "keep_alive" (jstr "5m") jfNil)))))))
+def request : Text -> Log -> Json := fun (m : Text) (l : Log) => requestWith tools m l
+def callName : Json -> Text := fun (c : Json) => textOf (fieldOf "name" (fieldOf "function" c))
+def callArgs : Json -> Json :=
+  fun (c : Json) => either (fun (e : Text) => fieldOf "arguments" (fieldOf "function" c)) (fun (j : Json) => j) (jsonParse (textOf (fieldOf "arguments" (fieldOf "function" c))))
+def toolMsg : Text -> Text -> Json :=
+  fun (n : Text) (t : Text) => jobj (jfCons "role" (jstr "tool") (jfCons "tool_name" (jstr n) (jfCons "content" (jstr t) jfNil)))
+def msgOf : Json -> Json := fun (j : Json) => fold (fun (x : Json) (rest : Json) => fieldOf "message" x) jnull (itemsOf j)
+def callsOf : Json -> List Json := fun (msg : Json) => itemsOf (fieldOf "tool_calls" msg)
+def noCalls : List Json -> Bool := fun (l : List Json) => fold (fun (x : Json) (rest : Bool) => false) true l
+-- The loop. runCalls runs the calls in order and adds one tool message for
+-- each result. next ends at a reply with no tool_calls, or at the cap of
+-- 8 steps with the last text. step sends the request of the Log.
+def runCalls : Text -> Text -> List Json -> Log -> IO Log :=
+  fun (h : Text) (r : Text) (cs : List Json) => fold (fun (c : Json) (rest : Log -> IO Log) (l : Log) => bind (runTool h r (callName c) (callArgs c))
+    (fun (t : Text) => rest (logAppend l (toolMsg (callName c) t)))) (fun (l : Log) => ioPure Log l) cs
+def done : Text -> IO (Sum Unit (Prod Nat Log)) := fun (t : Text) => map (fun (u : Unit) => inl unit) (write t)
+def next : Text -> Text -> Nat -> Log -> Json -> IO (Sum Unit (Prod Nat Log)) :=
+  fun (h : Text) (r : Text) (n : Nat) (l : Log) (msg : Json) => boolIf (IO (Sum Unit (Prod Nat Log))) (noCalls (callsOf msg)) (done (textAppend (textOf (fieldOf "content" msg)) "\n"))
+    (boolIf (IO (Sum Unit (Prod Nat Log))) (natLe 8 (succ n)) (done (textAppend "fsq: stopped after 8 steps\n" (textAppend (textOf (fieldOf "content" msg)) "\n")))
+      (map (fun (k : Log) => inr (pair (succ n) k)) (runCalls h r (callsOf msg) (logAppend l msg))))
+def step : Text -> Text -> Text -> Prod Nat Log -> IO (Sum Unit (Prod Nat Log)) :=
+  fun (h : Text) (r : Text) (m : Text) (s : Prod Nat Log) => bind (ollama "/api/chat" (request m (second s))) (fun (o : Sum Text Json) => either
+    (fun (e : Text) => done (textAppend "fsq: " (textAppend e "\n"))) (fun (j : Json) => next h r (first s) (second s) (msgOf j)) o)
+-- The arguments. optionOf gives the value after the flag F. question gives
+-- the first argument that is not a flag or the value of a flag.
+def noOptText : Option Text := none
+def isFlag : Text -> Bool := fun (t : Text) => orB (textEq t "--model") (textEq t "--root")
+def optionOf : Text -> List Json -> Option Text :=
+  fun (f : Text) (l : List Json) => fold (fun (x : Json) (rest : Bool -> Option Text) (p : Bool) => boolIf (Option Text) p (some (textOf x)) (rest (textEq (textOf x) f))) (fun (p : Bool) => noOptText) l false
+def question : List Json -> Option Text :=
+  fun (l : List Json) => fold (fun (x : Json) (rest : Bool -> Option Text) (p : Bool) => boolIf (Option Text) p (rest false)
+    (boolIf (Option Text) (isFlag (textOf x)) (rest true) (some (textOf x)))) (fun (p : Bool) => noOptText) l false
+def usage : Text := "usage: fsq QUESTION [--model NAME] [--root DIR]\n"
+def resolved : Text -> (Text -> IO Unit) -> IO Unit :=
+  fun (p : Text) (k : Text -> IO Unit) => bind (realPath p) (fun (s : Sum Text Text) => either (fun (e : Text) => write (textAppend "fsq: " (textAppend e "\n"))) k s)
+def run : Text -> Text -> Text -> Text -> IO Unit :=
+  fun (h : Text) (r : Text) (m : Text) (q : Text) => ioLoop (Prod Nat Log) Unit (step h r m) (pair 0 (firstLog r q))
+def start : Text -> List Json -> IO Unit :=
+  fun (home : Text) (l : List Json) => option (write usage) (fun (q : Text) => resolved home (fun (h : Text) => resolved (option home (fun (t : Text) => t) (optionOf "--root" l))
+    (fun (r : Text) => run h r (option "llama3.2:latest" (fun (t : Text) => t) (optionOf "--model" l)) q))) (question l)
+def main : IO Unit :=
+  bind args (fun (a : Json) => bind (getEnv "HOME") (fun (o : Option Text) => start (option "/" (fun (t : Text) => t) o) (itemsOf a)))
+-- The samples (the gate evaluates each). checked gives the text of an
+-- allow response. sampleCalls gives the name and the max_depth and
+-- max_bytes integers of each call: a JSON number, a string of digits and
+-- arguments as JSON text. linkOut is a link out of the root (M14),
+-- findDenied has HOME/.ssh/id_rsa in the hits (M15) and cutSixty has 60
+-- entries (M18).
+def sampleRequest : Text := jsonRender (requestWith jlNil "m" (firstLog "/r" "q"))
+def toolNames : Text := fold (fun (x : Json) (rest : Text) => textAppend (callName x) (textAppend " " rest)) "" (itemsOf (jarr tools))
+def callReply : Json :=
+  either (fun (e : Text) => jstr e) (fun (j : Json) => j) (jsonParse "[{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"find\",\"arguments\":{\"root\":\"docs\",\"max_depth\":\"7\"}}},{\"function\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.txt\",\"max_bytes\":100}}},{\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"b\\\",\\\"max_bytes\\\":\\\"5\\\"}\"}}]},\"done\":true}]")
+def sampleCalls : Text :=
+  fold (fun (c : Json) (rest : Text) => textAppend (callName c) (textAppend " " (textAppend (intText (intArg 0 "max_depth" (callArgs c))) (textAppend " " (textAppend (intText (intArg 0 "max_bytes" (callArgs c))) (textAppend "; " rest)))))) "" (callsOf (msgOf callReply))
+def answerReply : Json :=
+  either (fun (e : Text) => jstr e) (fun (j : Json) => j) (jsonParse "[{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"You have 3 PDF files.\"},\"done\":true}]")
+def sampleAnswer : Text := boolIf Text (noCalls (callsOf (msgOf answerReply))) (textOf (fieldOf "content" (msgOf answerReply))) "calls"
+def checked : Sum Text Text -> Text := fun (s : Sum Text Text) => either (fun (e : Text) => textAppend "refused: " e) (fun (p : Text) => textAppend "ok: " p) s
+def rootInside : Text := checked (allow "/h" "/h" false "docs/a.txt" (inr "/h/docs/a.txt"))
+def rootOutside : Text := checked (allow "/h" "/h/w" false "/h/w2/a.txt" (inr "/h/w2/a.txt"))
+def linkOut : Text := checked (allow "/h" "/h" false "/h/link" (inr "/etc/passwd"))
+def deniedRead : Text := checked (allow "/h" "/h" false "app/.env.local" (inr "/h/app/.env.local"))
+def hit : Text -> Json := fun (p : Text) => jobj (jfCons "path" (jstr p) (jfCons "kind" (jstr "file") jfNil))
+def findDenied : Text :=
+  findText "/h" (inr (jobj (jfCons "hits" (jarr (jlCons (hit "/h/.ssh/id_rsa") (jlCons (hit "/h/a.txt") jlNil))) (jfCons "files" (num 2) (jfCons "cut" (jbool false) jfNil)))))
+def sixty : List Json := second (fold (fun (acc : Prod Nat (List Json)) => pair (succ (first acc)) (cons (hit (natShow (first acc))) (second acc))) (pair 0 noJson) 60)
+def cutSixty : Text := textAppend (natShow (count (first (keepEntries sixty)))) (second (keepEntries sixty))
+def walkOptionsSample : Text :=
+  jsonRender (findOptions "/h" 90000 (jobj (jfCons "max_depth" (num 100) (jfCons "modified_within" (num 9223372036854775807) jfNil))))

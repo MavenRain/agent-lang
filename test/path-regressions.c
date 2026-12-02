@@ -1410,6 +1410,39 @@ static int fs_s9a3_rows(void) {
   return failed;
 }
 
+static const FsItem fs_s9b_denied[] = {
+  {"denied", FS_DIR, NULL, 0, NULL, 0},
+  {"ok.txt", FS_FILE, FS_BYTES("a"), NULL, 0},
+};
+
+/* O-S9-8 (a): the walk lists a folder that opendir refuses (EACCES or
+   EPERM) but does not enter it. A root that opendir refuses gives inl. */
+static int fs_s9b_rows(void) {
+  char out[2048];
+  unsigned long long dir_bytes = 0;
+  unsigned long long root_bytes = 0;
+  int failed = 0;
+  int ok = fs_tree(FS_W("s9b-denied"), fs_s9b_denied, FS_COUNT(fs_s9b_denied))
+    && chmod(FS_W("s9b-denied") "/denied", 0) == 0;
+  failed += !ok;
+  out[0] = '\0';
+  failed += !fs_walk_case("findMax lists a denied folder", ok && fs_cat(out, sizeof out, "{\"hits\":[")
+    && fs_hit_text(out, sizeof out, FS_W("s9b-denied") "/denied", "dir") && fs_hit_text(out, sizeof out, FS_W("s9b-denied") "/ok.txt", "file")
+    && fs_cat(out, sizeof out, "],\"files\":2,\"cut\":false}"),
+    "findMax \"" FS_W("s9b-denied") "\" \"*\" (jobj jfNil)", out);
+  failed += !fs_case("searchMax steps over a denied folder", "searchMax \"" FS_W("s9b-denied") "\" \"a\" (jobj jfNil)", 0,
+    "{\"hits\":[{\"path\":\"" FS_W("s9b-denied") "/ok.txt\",\"line\":1,\"text\":\"a\"}],\"files\":2,\"skipped\":0,\"cut\":false}");
+  dir_bytes = fs_blocks(FS_W("s9b-denied") "/denied");
+  root_bytes = fs_blocks(FS_W("s9b-denied")) + fs_blocks(FS_W("s9b-denied") "/ok.txt") + dir_bytes;
+  failed += !fs_walk_case("treeSize counts a denied folder", ok && snprintf(out, sizeof out,
+    "{\"dirs\":[{\"path\":\"" FS_W("s9b-denied") "\",\"bytes\":%llu,\"files\":2},{\"path\":\"" FS_W("s9b-denied") "/denied\",\"bytes\":%llu,\"files\":0}],"
+    "\"files\":2,\"cut\":false}", root_bytes, dir_bytes) < (int)sizeof out, "treeSize \"" FS_W("s9b-denied") "\" (jobj jfNil)", out);
+  failed += !fs_case("findMax denied root", "findMax \"" FS_W("s9b-denied") "/denied\" \"*\" (jobj jfNil)", 0,
+    "inl findMax: " FS_W("s9b-denied") "/denied: Permission denied");
+  chmod(FS_W("s9b-denied") "/denied", 0700);
+  return failed;
+}
+
 static int big_fold_fuel(void) {
   Arena arena;
   Machine m;
@@ -2439,6 +2472,7 @@ int main(void) {
     failed += fs_write_rows();
     failed += fs_s9_rows();
     failed += fs_s9a3_rows();
+    failed += fs_s9b_rows();
     failed += ollama_response_rows();
     failed += ollama_rows();
   }

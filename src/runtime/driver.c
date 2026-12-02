@@ -1471,12 +1471,14 @@ static int walk_entry(Walk *w, const char *dir, const char *name, uint64_t level
 }
 
 /* Adds each entry of the directory DIR at LEVEL, without . and .., to W
-   at LEVEL + 1. */
+   at LEVEL + 1. A folder under the root that opendir refuses (EACCES or
+   EPERM, for example macOS TCC in HOME) is not entered (O-S9-8 (a)). */
 static int walk_dir(Walk *w, const char *dir, uint64_t level, uint64_t *bytes, uint64_t *files) {
   DIR *d = opendir(dir);
   struct dirent *e = NULL;
   int ok = 1;
-  if (d == NULL) return walk_error(w, dir, errno);
+  int error = d == NULL ? errno : 0;
+  if (d == NULL) return level > 0u && (error == EACCES || error == EPERM) ? 1 : walk_error(w, dir, error);
   while (ok && (errno = 0, e = readdir(d)) != NULL)
     if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) ok = walk_entry(w, dir, e->d_name, level + 1u, bytes, files);
   if (ok && errno != 0) ok = walk_error(w, dir, errno);

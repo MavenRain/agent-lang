@@ -15,9 +15,16 @@ TCC_FLAGS = -I"$(TCC_HOME)/include" -DTCC_LIB_DIR='"$(TCC_HOME)/lib/tcc"'
 # The units of a console program (S5 Q8 (a)), in build/runtime.c.
 RUNTIME = $(FRONT) $(TARGET) $(DRIVER) src/runtime/rt_main.c build/domain.c
 
-.PHONY: build check check-clang clean
+.PHONY: build check check-clang clean fsq
 
 build: build/langc
+
+# The file question program (S9 chunk B, PLAN 10.3). No install target
+# (PLAN 10.8).
+fsq: build/fsq
+
+build/fsq: build/langc examples/fsq.lang
+	build/langc build examples/fsq.lang -o build/fsq
 
 build/domain.c: domain/domain.lang gen/embed.c
 	mkdir -p build

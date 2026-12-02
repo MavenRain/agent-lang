@@ -2525,7 +2525,7 @@ the rows. Each anchor occurs once.
 | D7 | The option errors are `inl OP: ROOT: TEXT` (S6 Q12):  `the walk options are not an object`, `the walk option K is not known`, `... is given twice`, `... is not an integer`, `... is negative`, `... is above N`, `... is not a list of texts` (skipNames) and `... is not a list of absolute paths` (skipPaths;  also a NUL byte or an item that is not a text). minSize and minMtime are not known keys of searchMax and treeSize. |
 | D8 | searchMax does not read a regular file above `maxFileBytes`, and the file counts in `skipped`. The walk reads a binary file, but the file gives no hits (S6). The hit text stops at 240 bytes, then moves back to the start of a UTF-8 character. A read error gives `inl` (S6). After more than `maxHits` hits, the walk reads no more files. |
 | D9 | treeSize is `du -x`:  the walk enters each level (`maxDepth` limits only the list). It does not enter a folder on another device (the bytes of that folder are 0, and it counts as an entry). Each folder at a level of `maxDepth` or less, the root included, is `{"path", "bytes", "files"}`. `bytes` is `st_blocks` times 512 of the folder and of each entry under it. `files` is the count of the entries under it. The largest comes first, a tie in byte order. A hard link counts each time. |
-| D10 | A walk error (opendir EACCES or EPERM) gives `inl`, as S6. OPEN for chunk B or C:  HOME holds EPERM folders, thus fsq must give skipPaths (or the USER rules that the walk skips a folder that it cannot read). |
+| D10 | A walk error (opendir EACCES or EPERM) gives `inl`, as S6. CLOSED in chunk B:  the USER ruled O-S9-8 (a) on 2026-11-20, thus the walk lists a refused folder under the root but does not enter it (`### Chunk B`, D2). |
 | D11 | A Json Bool is `jbool` of `val_nat` 0 or 1. IoNames got the `jbool` constructor. |
 | D12 | No row uses a negative literal. Row 11 (`walk options maxHits above the ceiling`) tests the ceiling. |
 | D13 | The terminal rows find-max and tree-size write `host` in place of each `mtime` and each `bytes` value (a `mask` def:  a fold over Json with `boolIf` and `textEq`), as A2 D10. The row search-max has no host value. The path regressions check the values. |
@@ -2581,5 +2581,95 @@ The path regression target is 347, not 340, because the A2 review added
 2 rows and the A3 review added 5. The terminal target is 48, not 47 (A2 D9). Chunk B adds
 examples/fsq.lang, the make target `fsq`, 10 closed evals and the
 mutants M14, M15 and M18. Chunk C adds the round trips, the fsq rows,
-the mutants M16 and M17 and the S9 close. OPEN for chunk B or C:  A3 D10
-(HOME holds EPERM folders).
+the mutants M16 and M17 and the S9 close. A3 D10 (HOME holds EPERM
+folders) was OPEN for chunk B or C:  chunk B closed it (D2).
+
+### Chunk B:  the program
+
+Chunk B adds the guest program fsq (PLAN 10.3 and 10.5):
+`examples/fsq.lang` (the tool definitions, the loop, the policy, the
+cut, `confirm` and `appendLog`), the make target `fsq`, 10 closed evals,
+the json golden and the mutants M14, M15 and M18. It also adds the walk
+rule of O-S9-8 (a) (D2).
+
+Precondition:  HEAD a8f5867 (the USER commit of A3 and the A3 review,
+D1), `git status --short` empty, the A3 gate GREEN. B is a hand build in
+the main loop in 3 sessions:  sessions 1 and 2 (2026-11-20 to
+2026-11-23) did the walk rule, fsq.lang, the evals, the golden, the gate
+and the mutants. Session 3 (2026-11-30) did the docs and the close.
+
+| Suite | A3 (a8f5867) | Chunk B |
+|---|---|---|
+| examples | 36 checked, 0 failed | 37 checked, 0 failed |
+| parse refusals | 14 | 14 |
+| check refusals | 99 | 99 |
+| evals | 211 | 221 |
+| json | 36 | 37 |
+| json refusals | 4 | 4 |
+| gate | 0 failures | 0 failures |
+| regressions | 6 | 6 |
+| printer regressions | 2 | 2 |
+| path regressions | 346 checked, 0 failed | 350 checked, 0 failed |
+| terminal environment | 11 checked, 0 failed | 11 checked, 0 failed |
+| terminal | 45 checked, 0 failed | 45 checked, 0 failed |
+
+`make -B check-clang` gives rc 0. The dash sweep is empty.
+`git diff --cached --check` is clean.
+
+Edit sites:
+
+- examples/fsq.lang (new, 289 lines):  the closed parts (the policy, the
+  cut, the result text and the request, D3) and the IO part (the loop,
+  the tool calls, `confirm` and `appendLog`, D9 and D10).
+- Makefile:  `fsq` in `.PHONY`, and the targets `fsq` and `build/fsq`
+  (D11).
+- src/runtime/driver.c:  `walk_dir` does not enter a refused folder
+  under the root (D2).
+- test/eval/expect.txt:  the 10 fsq evals (D3).
+- test/json/fsq.json:  the golden of examples/fsq.lang.
+- test/path-regressions.c:  the tree `fs_s9b_denied` and `fs_s9b_rows`
+  (4 rows, D2).
+- formers/tcc-json.md:  `## S9 shapes`, the walk rule for a refused
+  folder (D2).
+- docs/PLAN.md:  10.9, the item O-S9-8 and its ruling (D2).
+- docs/STATUS.md:  A3 D10 and the chunk A close point to D2, and this
+  section.
+
+| Id | Deviation |
+|---|---|
+| D1 | STEP 0 drift. The A3 USER commit a8f5867 has tree c04dc4a4, not the staged 9d88fab6:  it holds the A3 review (2026-11-20, `#### A3 review`):  skipPaths compared after realpath, searchMax with maxFiles 0 on a file root, 5 path regression rows (341 to 346). The USER accepted it as the B base (2026-11-20). |
+| D2 | O-S9-8 (A3 D10), RULED (a) by the USER 2026-11-20 (PLAN 10.9). The walk (findMax, searchMax, treeSize) lists a folder under the root that opendir refuses with EACCES or EPERM (macOS TCC in HOME), but does not enter it, as a skipPaths folder. No response field changes. A root that opendir refuses still gives `inl`. Edit sites:  driver.c `walk_dir` (`level > 0u` and EACCES or EPERM gives 1);  test/path-regressions.c `fs_s9b_denied` and `fs_s9b_rows` (4 rows:  findMax, searchMax and treeSize over a mode 0 folder, and a denied root). The 3 walk rows failed before the fix (s9b/prefix-run.log). Path regressions 350 at B;  the C target is 351 (347 + 4). |
+| D3 | fsq.lang has closed parts and an IO part. The closed parts are the policy (`allow`, `inRoot`, `under`, `denied`, `deniedName`, `deniedFolders`, `absPath`), the cut (`keepEntries`, `cutText`, `utf8Back`, `note`), the result text (`walkText`, `findText`, `hitsView`, `readText`) and the request (`requestWith`, `tools`). Thus the 10 evals and the 3 mutants use only closed functions. The 10 evals:  sampleRequest, toolNames, sampleCalls, sampleAnswer, rootInside, rootOutside, linkOut (M14), deniedRead, findDenied (M15), cutSixty (M18). |
+| D4 | A model path that does not start with "/" is put under the root (`absPath`);  "" is the root. The system message tells this to the model. Each model path goes through `realPath` (it resolves the longest existing part, thus a new path of make_dir, move or copy also resolves), then `allow` checks the resolved path. |
+| D5 | A change (make_dir, move src and dst, copy dst, trash) needs a path below the root:  the root itself is refused (`inRoot` with C true). A read and the copy src accept the root. |
+| D6 | The denylist applies to the resolved path. The walks also get skipPaths = the 4 denied folders (O-S9-2). The hits of a walk with a denied path drop before the cut (`pathOk`);  the list_dir entries with a denied path drop before `stat` (`nameOk`). |
+| D7 | find `modified_within` is a count of days:  minMtime = now minus days * 86400, 0 or less gives no limit. The defaults:  find maxDepth 8 and name_glob `*`, search_text maxHits 50, disk_usage maxDepth 2. |
+| D8 | read_file reads at most 4096 bytes (`capRead`:  max_bytes 0 or less gives 4096). The note counts the stat size minus the kept bytes. `utf8Back` drops at most 3 end bytes;  a text that is still not UTF-8 gives `binary file, N bytes` (N = the stat size). |
+| D9 | A tool message is `{"role":"tool","tool_name":N,"content":T}`. The calls of one reply run in order. At step 8 with tool_calls, fsq does not run the calls:  it writes `fsq: stopped after 8 steps` and the content of the last reply. An ollama error writes `fsq: E` and stops. |
+| D10 | The appendLog line is `{"time","op","paths","result"}` plus "\n":  the driver writes the text as given (driver.c line 1142 comment). A log failure writes `fsq: the log failed: E` and gives the model `RESULT; the log failed: E`. |
+| D11 | The Makefile had no S8 example target (`rg -n 'organize\|chat' Makefile` finds none). `fsq` is the first example target:  `.PHONY` holds `fsq`, and `build/fsq` depends on build/langc and examples/fsq.lang. No install target (PLAN 10.8). |
+| D12 | The mutant sites. M14:  in `allow`, `inRoot c r q` becomes `inRoot c r (absPath r p)` (a lexical check of the model path). M15:  in `hitsView`, the `filter (pathOk h)` goes. M18:  `keepEntries` gives `pair l ""`. |
+
+| Id | Mutant | Site | Killing eval | Verdict | FAIL line |
+|---|---|---|---|---|---|
+| M14 | the root check before `realPath` (lexical) | `allow` (D12) | linkOut | KILLED (rc 2) | `FAIL eval fsq linkOut: want "refused: /h/link: the path is not under the root", got exit 0: "ok: /etc/passwd"` |
+| M15 | no denylist on the `findMax` result | `hitsView` (D12) | findDenied | KILLED (rc 2) | `FAIL eval fsq findDenied` (the hit `/h/.ssh/id_rsa` stays) |
+| M18 | no cut | `keepEntries` (D12) | cutSixty | KILLED (rc 2) | `FAIL eval fsq cutSixty` (60 entries kept, no note) |
+
+M14, M15 and M18 ran after `git add`, each with `make -B check`, and
+each was restored from the index (`git diff --quiet` gives 0, and the
+staged diff did not change). The runner is s9b/s9b-mutants.py in the
+work folder (s9a3/s9a3-mutants.py with a new LOGS, MUTANTS and FSQ).
+Each mutant built, thus each kill is an eval FAIL line, not a build
+error (A2 D12). Each log also has `FAIL json examples/fsq.lang`, because
+the golden differs. After the restore, `make -B check` is GREEN and
+`make -B check-clang` gives rc 0 (the final gate).
+
+Chunk C targets:  path regressions 351 (the chunk A close target 347
+and the 4 D2 rows), terminal 48, and the mutants M16 and M17 (PLAN 10.5
+and 10.7).
+
+Review follow-up for chunk B. The host walks receive both denied paths
+and denied names. fsq caps model depth and hit limits at their defaults
+and floors the mtime threshold at zero before subtraction can overflow.
+The additional walkOptionsSample eval brings the eval total to 222.
